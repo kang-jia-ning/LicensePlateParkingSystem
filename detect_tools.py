@@ -1,0 +1,788 @@
+# encoding:utf-8
+import cv2
+from PyQt5.QtGui import QPixmap, QImage
+import numpy as np
+from PIL import Image,ImageDraw,ImageFont
+import csv
+import pandas as pd
+from hyperlpr import *
+import os
+import torch
+from YOLOv8v5PlateModel import YOLOv8v5PlateDetector, transform
+from LPRNet import LPRNet, CHARS
+# 替代QtFusion的abs_path函数
+def abs_path(path):
+    return os.path.abspath(path)
+from PlateEnhancement import enhance_blurry_plate, correct_plate_perspective_enhanced, create_comparison_image, correct_plate_skew_advanced, correct_plate_rotation, correct_plate_simple
+from PlateColorModel import detect_dominant_color
+from ChineseLPRTransformerModel import ChineseLPRTransformerDetector
+import platform
+import math
+
+pd.set_option('mode.chained_assignment', None)
+
+# 车牌标注的字体
+fontC = None
+
+def get_font_path():
+    """
+    尝试多种方法找到合适的中文字体，优先使用系统字体
+    """
+    font_paths = []
+
+    # 1. Windows系统常见中文字体（优先使用）
+    if platform.system() == 'Windows':
+        windows_font_paths = [
+            os.path.join(os.environ.get('SYSTEMROOT', 'C:\\Windows'), 'Fonts', 'msyh.ttc'),    # 微软雅黑
+            os.path.join(os.environ.get('SYSTEMROOT', 'C:\\Windows'), 'Fonts', 'simhei.ttf'),  # 黑体
+            os.path.join(os.environ.get('SYSTEMROOT', 'C:\\Windows'), 'Fonts', 'simsun.ttc'),   # 宋体
+        ]
+        font_paths.extend(windows_font_paths)
+
+    # 2. Linux系统常见中文字体
+    elif platform.system() == 'Linux':
+        linux_font_paths = [
+            '/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf',
+            '/usr/share/fonts/truetype/wqy/wqy-microhei.ttc',
+            '/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc',
+        ]
+        font_paths.extend(linux_font_paths)
+
+    # 3. macOS系统常见中文字体
+    elif platform.system() == 'Darwin':
+        mac_font_paths = [
+            '/System/Library/Fonts/PingFang.ttc',
+            '/System/Library/Fonts/STHeiti Light.ttc',
+            '/Library/Fonts/Arial Unicode.ttf',
+        ]
+        font_paths.extend(mac_font_paths)
+
+    # 4. 项目中的Font目录（作为备选）
+    project_font_paths = [
+        os.path.join('Font', 'simhei.ttf'),
+        os.path.join('Font', 'platech.ttf'),  # 项目中的字体
+    ]
+    font_paths.extend(project_font_paths)
+
+    # 5. 检查当前目录下的其他可能字体
+    for font_file in ['simsun.ttc', 'simhei.ttf', 'msyh.ttc', 'platech.ttf']:
+        if os.path.exists(font_file):
+            font_paths.append(font_file)
+
+    # 尝试每个字体路径，并测试是否支持中文
+    for font_path in font_paths:
+        if os.path.exists(font_path):
+            try:
+                # 测试字体是否能加载并支持中文
+                test_font = ImageFont.truetype(font_path, 20)
+                # 简单测试中文字符
+                test_font.getsize('吉')
+                print(f"Found suitable Chinese font: {font_path}")
+                return font_path
+            except Exception as e:
+                print(f"Font {font_path} test failed: {e}")
+                continue
+
+    print("Warning: No suitable Chinese font found")
+    return None
+
+# 初始化字体
+def init_font():
+    global fontC
+    if fontC is None:
+        font_path = get_font_path()
+        if font_path:
+            try:
+                fontC = ImageFont.truetype(font_path, 20)
+                print(f"Successfully loaded font: {font_path}")
+            except Exception as e:
+                print(f"Failed to load font {font_path}: {e}")
+                fontC = None
+
+        # 如果主字体加载失败，尝试项目中的字体
+        if fontC is None:
+            try:
+                fontC = ImageFont.truetype("Font/platech.ttf", 20)
+                print("Successfully loaded Font/platech.ttf")
+            except Exception as e:
+                print(f"Failed to load Font/platech.ttf: {e}")
+
+                # 尝试系统字体
+                try:
+                    if platform.system() == 'Windows':
+                        # 尝试Windows系统字体
+                        system_fonts = [
+                            os.path.join(os.environ.get('SYSTEMROOT', 'C:\\Windows'), 'Fonts', 'simhei.ttf'),
+                            os.path.join(os.environ.get('SYSTEMROOT', 'C:\\Windows'), 'Fonts', 'simsun.ttc'),
+                            os.path.join(os.environ.get('SYSTEMROOT', 'C:\\Windows'), 'Fonts', 'msyh.ttc'),
+                        ]
+                        for sys_font in system_fonts:
+                            if os.path.exists(sys_font):
+                                try:
+                                    fontC = ImageFont.truetype(sys_font, 20)
+                                    print(f"Successfully loaded system font: {sys_font}")
+                                    break
+                                except:
+                                    continue
+
+                    # 如果还是没有找到合适的字体，使用默认字体但给出警告
+                    if fontC is None:
+                        fontC = ImageFont.load_default()
+                        print("Warning: Using default font, Chinese characters may not display correctly")
+
+                except Exception as e:
+                    fontC = ImageFont.load_default()
+                    print(f"Warning: All font loading attempts failed, using default font: {e}")
+
+    return fontC
+
+# 绘图展示
+def cv_show(name,img):
+	cv2.imshow(name, img)
+	cv2.waitKey(0)
+	cv2.destroyAllWindows()
+
+
+def drawRectBox(image, rect, addText, font=None):
+    """
+    车牌识别，绘制矩形框与结果
+    :param image: 原始图像
+    :param rect: 矩形框坐标
+    :param addText:车牌号
+    :param font: 字体，如果为None则使用默认字体
+    :return:
+    """
+    # 确保字体已初始化
+    if font is None:
+        font = init_font()
+    
+    # 确保rect坐标是整数
+    rect = [int(round(rect[0])), int(round(rect[1])), int(round(rect[2])), int(round(rect[3]))]
+    
+    # 绘制车牌位置方框
+    cv2.rectangle(image, (rect[0], rect[1]), (rect[2] + 15, rect[3] + 15), (0, 0, 255), 2)
+    
+    # 绘制字体背景框
+    cv2.rectangle(image, (rect[0] - 1, rect[1] - 25), (rect[0] + 120, rect[1]), (0, 0, 255), -1, cv2.LINE_AA)
+    
+    try:
+        # 使用PIL绘制中文
+        img = Image.fromarray(image)
+        draw = ImageDraw.Draw(img)
+
+        # 检查字体是否支持中文字符
+        if font and hasattr(font, 'getsize'):
+            try:
+                # 测试字体是否能正确渲染中文
+                test_text = addText[:1] if addText else "测"
+                font.getsize(test_text)
+                draw.text((rect[0] + 1, rect[1] - 25), addText, (255, 255, 255), font=font)
+            except Exception as font_error:
+                print(f"Font rendering error: {font_error}")
+                # 如果字体不支持，尝试重新初始化字体
+                font = init_font()
+                draw.text((rect[0] + 1, rect[1] - 25), addText, (255, 255, 255), font=font)
+        else:
+            draw.text((rect[0] + 1, rect[1] - 25), addText, (255, 255, 255), font=font)
+
+        imagex = np.array(img)
+        return imagex
+    except Exception as e:
+        print(f"PIL drawing error: {e}")
+        # 如果PIL绘制出错，使用OpenCV绘制文本（作为备选）
+        # 对于中文字符，显示原始文本而不是"License Plate"
+        try:
+            # 尝试显示车牌号的ASCII部分
+            ascii_text = ''.join(c for c in addText if ord(c) < 128) if addText else "Plate"
+            cv2.putText(image, ascii_text, (rect[0] + 1, rect[1] - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        except:
+            cv2.putText(image, "License Plate", (rect[0] + 1, rect[1] - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        return image
+
+def info_entry_detect(img):
+    """
+    使用HyperLPR识别车牌号
+    :param img:
+    :return:
+    """
+    res_all = HyperLPR_plate_recognition(img)
+
+    if len(res_all) == 0:
+        return img, None, None
+    # 车牌号、置信度、车牌区域
+    res, conf, boxes = res_all[0]
+    image = drawRectBox(img, boxes, res)
+    return image, res, boxes
+
+# 初始化YOLO车牌检测器
+plate_detector = None
+transformer_detector = None
+
+def initialize_yolo_lprnet():
+    """
+    初始化YOLO车牌检测器和LPRNet识别模型
+    """
+    global plate_detector
+    if plate_detector is None:
+        plate_detector = YOLOv8v5PlateDetector()
+        yolo_model_path = abs_path('weights/best-yolov8n.pt')  # 或 'best-yolov5nu.pt'，取决于你想用哪个模型
+        lpr_model_path = abs_path('weights/Final_LPRNet_model.pth')
+        try:
+            plate_detector.load_model(yolo_model_path, lpr_model_path)
+        except Exception as e:
+            print(f"Error initializing models: {str(e)}")
+            raise
+    return plate_detector
+
+def initialize_chinese_lpr_transformer():
+    """
+    初始化Chinese LPR Transformer车牌识别模型
+    """
+    global transformer_detector
+    if transformer_detector is None:
+        transformer_detector = ChineseLPRTransformerDetector()
+        yolo_model_path = abs_path('weights/best-yolov8n.pt')
+        lpr_model_path = abs_path('chinese-lpr-transformer-main/last_model.pth')
+        try:
+            transformer_detector.load_model(yolo_model_path, lpr_model_path)
+        except Exception as e:
+            print(f"Error initializing Chinese LPR Transformer models: {str(e)}")
+            raise
+    return transformer_detector
+
+def correct_plate_perspective(img, bbox):
+    """
+    车牌透视矫正函数
+    :param img: 原始图像
+    :param bbox: 车牌边界框 [x1, y1, x2, y2]
+    :return: 矫正后的车牌图像
+    """
+    try:
+        x1, y1, x2, y2 = bbox
+        # 提取车牌区域
+        plate_roi = img[y1:y2, x1:x2]
+        
+        # 如果车牌区域太小，直接返回调整大小后的图像
+        if plate_roi.shape[0] < 20 or plate_roi.shape[1] < 50:
+            return cv2.resize(plate_roi, (200, 60))
+        
+        # 转换为灰度图进行边缘检测
+        gray = cv2.cvtColor(plate_roi, cv2.COLOR_BGR2GRAY)
+        
+        # 高斯模糊
+        blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+        
+        # 边缘检测
+        edges = cv2.Canny(blurred, 50, 150)
+        
+        # 查找轮廓
+        contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        
+        # 寻找最大的矩形轮廓
+        max_area = 0
+        best_contour = None
+        
+        for contour in contours:
+            # 轮廓近似
+            epsilon = 0.02 * cv2.arcLength(contour, True)
+            approx = cv2.approxPolyDP(contour, epsilon, True)
+            
+            # 如果是四边形且面积足够大
+            if len(approx) == 4:
+                area = cv2.contourArea(contour)
+                if area > max_area and area > 500:  # 最小面积阈值
+                    max_area = area
+                    best_contour = approx
+        
+        # 如果找到了合适的四边形轮廓，进行透视变换
+        if best_contour is not None:
+            # 获取四个角点
+            pts = best_contour.reshape(4, 2).astype(np.float32)
+            
+            # 对角点进行排序：左上、右上、右下、左下
+            rect = order_points(pts)
+            
+            # 计算目标矩形的宽度和高度
+            width = max(np.linalg.norm(rect[0] - rect[1]), np.linalg.norm(rect[2] - rect[3]))
+            height = max(np.linalg.norm(rect[1] - rect[2]), np.linalg.norm(rect[3] - rect[0]))
+            
+            # 确保宽高比合理（车牌通常是长方形）
+            if width / height < 2:  # 如果宽高比太小，调整高度
+                height = width / 3.5
+            
+            # 目标点（矫正后的矩形）
+            dst = np.array([
+                [0, 0],
+                [width - 1, 0],
+                [width - 1, height - 1],
+                [0, height - 1]
+            ], dtype=np.float32)
+            
+            # 计算透视变换矩阵
+            M = cv2.getPerspectiveTransform(rect, dst)
+            
+            # 应用透视变换
+            corrected = cv2.warpPerspective(plate_roi, M, (int(width), int(height)))
+            
+            # 调整到标准尺寸
+            corrected = cv2.resize(corrected, (200, 60))
+            
+            return corrected
+        else:
+            # 如果没有找到合适的轮廓，直接调整大小
+            return cv2.resize(plate_roi, (200, 60))
+            
+    except Exception as e:
+        # 如果矫正失败，返回原始调整大小后的图像
+        try:
+            x1, y1, x2, y2 = bbox
+            plate_roi = img[y1:y2, x1:x2]
+            return cv2.resize(plate_roi, (200, 60))
+        except:
+            # 创建一个空白图像作为备选
+            return np.zeros((60, 200, 3), dtype=np.uint8)
+
+
+def correct_plate_perspective_with_enhancement(img, bbox):
+    """
+    增强版车牌透视矫正函数，包含旋转矫正功能
+    :param img: 原始图像
+    :param bbox: 车牌边界框 [x1, y1, x2, y2]
+    :return: (矫正后的车牌图像, 原始车牌图像, 对比图像)
+    """
+    try:
+        x1, y1, x2, y2 = bbox
+        # 提取车牌区域
+        plate_roi = img[y1:y2, x1:x2]
+
+        # 如果车牌区域太小，直接返回调整大小后的图像
+        if plate_roi.shape[0] < 20 or plate_roi.shape[1] < 50:
+            original_resized = cv2.resize(plate_roi, (200, 60))
+            enhanced_resized = enhance_blurry_plate(original_resized)
+            comparison = create_comparison_image(original_resized, enhanced_resized)
+            return enhanced_resized, original_resized, comparison
+
+        # 步骤1: 先进行简单的旋转校正
+        rotation_corrected = correct_plate_simple(plate_roi)
+        
+        # 步骤2: 使用原来的增强版透视矫正算法
+        corrected = correct_plate_perspective_enhanced(img, bbox)
+        
+        # 步骤3: 对矫正后的图像再次进行旋转校正
+        final_corrected = correct_plate_rotation(corrected)
+
+        # 创建原始车牌图像用于对比
+        original_resized = cv2.resize(plate_roi, (200, 60))
+
+        # 创建对比图像，显示矫正前后的效果
+        comparison = create_comparison_image(original_resized, final_corrected, "原始", "增强")
+
+        return final_corrected, original_resized, comparison
+
+    except Exception as e:
+        print(f"车牌矫正处理失败: {e}")
+        # 如果矫正失败，返回原始调整大小后的图像
+        try:
+            x1, y1, x2, y2 = bbox
+            plate_roi = img[y1:y2, x1:x2]
+            original_resized = cv2.resize(plate_roi, (200, 60))
+            enhanced_resized = enhance_blurry_plate(original_resized)
+            comparison = create_comparison_image(original_resized, enhanced_resized)
+            return enhanced_resized, original_resized, comparison
+        except:
+            # 创建一个空白图像作为备选
+            blank = np.zeros((60, 200, 3), dtype=np.uint8)
+            return blank, blank, blank
+
+
+def order_points(pts):
+    """
+    对四个点进行排序：左上、右上、右下、左下
+    """
+    rect = np.zeros((4, 2), dtype=np.float32)
+    
+    # 计算点的和，最小的是左上角，最大的是右下角
+    s = pts.sum(axis=1)
+    rect[0] = pts[np.argmin(s)]  # 左上
+    rect[2] = pts[np.argmax(s)]  # 右下
+    
+    # 计算点的差，最小的是右上角，最大的是左下角
+    diff = np.diff(pts, axis=1)
+    rect[1] = pts[np.argmin(diff)]  # 右上
+    rect[3] = pts[np.argmax(diff)]  # 左下
+    
+    return rect
+
+def info_entry_detect_yolo(img):
+    """
+    使用YOLO+LPRNet识别车牌号
+    :param img: 输入图像
+    :return: 标注后的图像，车牌号，车牌区域，矫正后的车牌图像
+    """
+    # 确保模型已初始化
+    detector = initialize_yolo_lprnet()
+
+    # 预处理图像
+    processed_img = detector.preprocess(img.copy())
+
+    # 进行预测
+    results = detector.predict(processed_img)
+
+    # 后处理结果
+    processed_results = detector.postprocess(results)
+
+    # 如果没有检测到车牌
+    if not processed_results or not any('plate_number' in result and result['plate_number'] for result in processed_results):
+        return img, None, None, None
+
+    # 获取第一个有效的车牌结果
+    for result in processed_results:
+        if 'plate_number' in result and result['plate_number']:
+            plate_number = result['plate_number']
+            bbox = result['bbox']
+            # 转换bbox格式为与HyperLPR兼容的格式 [x1, y1, x2, y2]
+            boxes = [bbox[0], bbox[1], bbox[2], bbox[3]]
+
+            # 进行车牌透视矫正和增强
+            corrected_plate, original_plate, comparison_image = correct_plate_perspective_with_enhancement(img, boxes)
+
+            # 绘制车牌框和文字
+            font = init_font()  # 确保初始化了字体
+            image = drawRectBox(img, boxes, plate_number, font)
+            return image, plate_number, boxes, corrected_plate, original_plate, comparison_image
+
+    # 如果所有结果都无效
+    return img, None, None, None, None, None
+
+def info_entry_detect_yolo_with_color(img):
+    """
+    使用YOLO+LPRNet识别车牌号和颜色
+    :param img: 输入图像
+    :return: 标注后的图像，车牌号，车牌区域，矫正后的车牌图像，车牌颜色
+    """
+    # 确保模型已初始化
+    detector = initialize_yolo_lprnet()
+
+    # 预处理图像
+    processed_img = detector.preprocess(img.copy())
+
+    # 进行预测
+    results = detector.predict(processed_img)
+
+    # 后处理结果
+    processed_results = detector.postprocess(results)
+
+    # 如果没有检测到车牌
+    if not processed_results or not any('plate_number' in result and result['plate_number'] for result in processed_results):
+        return img, None, None, None, None
+
+    # 获取第一个有效的车牌结果
+    for result in processed_results:
+        if 'plate_number' in result and result['plate_number']:
+            plate_number = result['plate_number']
+            plate_color = result.get('plate_color', '未知')  # 获取车牌颜色
+            bbox = result['bbox']
+            # 转换bbox格式为与HyperLPR兼容的格式 [x1, y1, x2, y2]
+            boxes = [bbox[0], bbox[1], bbox[2], bbox[3]]
+
+            # 进行车牌透视矫正和增强
+            corrected_plate, original_plate, comparison_image = correct_plate_perspective_with_enhancement(img, boxes)
+
+            # 绘制车牌框和文字（包含颜色信息）
+            font = init_font()  # 确保初始化了字体
+            display_text = f"{plate_number} ({plate_color})"
+            image = drawRectBox(img, boxes, display_text, font)
+            return image, plate_number, boxes, corrected_plate, plate_color, original_plate, comparison_image
+
+    # 如果所有结果都无效
+    return img, None, None, None, None, None, None
+
+def info_entry_detect_transformer(img):
+    """
+    使用Chinese LPR Transformer识别车牌号和颜色
+    :param img: 输入图像
+    :return: 标注后的图像，车牌号，车牌区域，矫正后的车牌图像，车牌颜色
+    """
+    # 确保模型已初始化
+    detector = initialize_chinese_lpr_transformer()
+
+    # 预处理图像
+    processed_img = detector.preprocess(img.copy())
+
+    # 进行预测
+    results = detector.predict(processed_img)
+
+    # 后处理结果
+    processed_results = detector.postprocess(results)
+
+    # 如果没有检测到车牌
+    if not processed_results or not any('plate_number' in result and result['plate_number'] for result in processed_results):
+        return img, None, None, None, None
+
+    # 获取第一个有效的车牌结果
+    for result in processed_results:
+        if 'plate_number' in result and result['plate_number']:
+            plate_number = result['plate_number']
+            plate_color = result.get('plate_color', '未知')  # 获取车牌颜色
+            bbox = result['bbox']
+            # 转换bbox格式为与HyperLPR兼容的格式 [x1, y1, x2, y2]
+            boxes = [bbox[0], bbox[1], bbox[2], bbox[3]]
+
+            # 进行车牌透视矫正和增强
+            corrected_plate, original_plate, comparison_image = correct_plate_perspective_with_enhancement(img, boxes)
+
+            # 绘制车牌框和文字（包含颜色信息）
+            font = init_font()  # 确保初始化了字体
+            display_text = f"{plate_number} ({plate_color})"
+            image = drawRectBox(img, boxes, display_text, font)
+            return image, plate_number, boxes, corrected_plate, plate_color, original_plate, comparison_image
+
+    # 如果所有结果都无效
+    return img, None, None, None, None, None, None
+
+def detect_plate_with_algorithm(img, algorithm="YOLO+LPRNet"):
+    """
+    使用指定算法进行车牌识别的统一接口
+    :param img: 输入图像
+    :param algorithm: 算法名称 ("YOLO+LPRNet", "HyperLPR", "Chinese LPR Transformer")
+    :return: 统一格式的识别结果
+    """
+    try:
+        if algorithm == "YOLO+LPRNet":
+            return info_entry_detect_yolo_with_color(img)
+        elif algorithm == "HyperLPR":
+            # 修复HyperLPR的OpenCV兼容性问题
+            import cv2
+            # 检查OpenCV版本并添加兼容性支持
+            if not hasattr(cv2, 'estimateRigidTransform'):
+                def estimateRigidTransform(src, dst, fullAffine):
+                    # 使用新的API替代已废弃的estimateRigidTransform
+                    if fullAffine:
+                        transform_matrix, _ = cv2.estimateAffine2D(src, dst)
+                    else:
+                        transform_matrix, _ = cv2.estimateAffinePartial2D(src, dst)
+                    return transform_matrix
+                cv2.estimateRigidTransform = estimateRigidTransform
+            
+            # HyperLPR返回格式需要适配
+            result = info_entry_detect(img)
+            if len(result) == 3:
+                image, plate_number, boxes = result
+                if plate_number:
+                    # HyperLPR没有颜色检测，使用默认方法
+                    try:
+                        x1, y1, x2, y2 = boxes
+                        cutout = img[y1:y2, x1:x2]
+                        plate_color = detect_dominant_color(cv2.resize(cutout, (94, 24)))
+                    except Exception as e:
+                        plate_color = "未知"
+                    
+                    # 进行车牌透视矫正和增强
+                    corrected_plate, original_plate, comparison_image = correct_plate_perspective_with_enhancement(img, boxes)
+                    
+                    return image, plate_number, boxes, corrected_plate, plate_color, original_plate, comparison_image
+                else:
+                    return image, None, None, None, None, None, None
+            else:
+                return img, None, None, None, None, None, None
+        elif algorithm == "Chinese LPR Transformer":
+            return info_entry_detect_transformer(img)
+        else:
+            print(f"未知算法: {algorithm}")
+            return img, None, None, None, None, None, None
+    except Exception as e:
+        print(f"算法 {algorithm} 执行出错: {str(e)}")
+        return img, None, None, None, None, None, None
+
+def img_cvread(path):
+    """
+    安全读取图像，处理中文路径问题
+    """
+    try:
+        # 尝试使用imdecode方式读取
+        img = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            # 备选方案
+            img = cv2.imread(path)
+        return img
+    except Exception as e:
+        print(f"Error reading image {path}: {str(e)}")
+        return None
+
+
+def draw_boxes(img, boxes):
+    for each in boxes:
+        x1 = each[0]
+        y1 = each[1]
+        x2 = each[2]
+        y2 = each[3]
+        cv2.rectangle(img, (x1, y1), (x2, y2), (0, 255, 0), 2)
+    return img
+
+
+def cvimg_to_qpiximg(cvimg):
+
+    height, width, depth = cvimg.shape
+    cvimg = cv2.cvtColor(cvimg, cv2.COLOR_BGR2RGB)
+    qimg = QImage(cvimg.data, width, height, width * depth, QImage.Format_RGB888)
+    qpix_img = QPixmap(qimg)
+    return qpix_img
+
+
+def save_video():
+    # VideoCapture方法是cv2库提供的读取视频方法
+    cap = cv2.VideoCapture('C:\\Users\\xxx\\Desktop\\sweet.mp4')
+    # 设置需要保存视频的格式"xvid"
+    # 该参数是MPEG-4编码类型，文件名后缀为.avi
+    fourcc = cv2.VideoWriter_fourcc(*'XVID')
+    # 设置视频帧频
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    # 设置视频大小
+    size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+    # VideoWriter方法是cv2库提供的保存视频方法
+    # 按照设置的格式来out输出
+    out = cv2.VideoWriter('C:\\Users\\xxx\\Desktop\\out.avi', fourcc, fps, size)
+
+    # 确定视频打开并循环读取
+    while (cap.isOpened()):
+        # 逐帧读取，ret返回布尔值
+        # 参数ret为True 或者False,代表有没有读取到图片
+        # frame表示截取到一帧的图片
+        ret, frame = cap.read()
+        if ret == True:
+            # 垂直翻转矩阵
+            frame = cv2.flip(frame, 0)
+
+            out.write(frame)
+
+            cv2.imshow('frame', frame)
+            if cv2.waitKey(1) & 0xFF == ord('q'):
+                break
+        else:
+            break
+
+    # 释放资源
+    cap.release()
+    out.release()
+    # 关闭窗口
+    cv2.destroyAllWindows()
+
+
+# 封装函数:图片上显示中文
+def cv2AddChineseText(img, text, position, textColor=(0, 255, 0), textSize=50):
+    if (isinstance(img, np.ndarray)):  # 判断是否OpenCV图片类型
+        img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    # 创建一个可以在给定图像上绘图的对象
+    draw = ImageDraw.Draw(img)
+    # 字体的格式
+    fontStyle = ImageFont.truetype(
+        "simsun.ttc", textSize, encoding="utf-8")
+    # 绘制文本
+    draw.text(position, text, textColor, font=fontStyle)
+    # 转换回OpenCV格式
+    return cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
+
+
+def insert_rows(path, lines ,header):
+    """
+    将n行数据写入csv文件
+    :param path:
+    :param lines:
+    :return:
+    """
+    no_header = False
+    if not os.path.exists(path):
+        no_header = True
+        start_num = 1
+    else:
+        start_num = len(open(path, encoding='utf-8').readlines())
+
+    csv_head = header
+    with open(path, 'a', newline='', encoding='utf-8') as f:
+        csv_write = csv.writer(f)
+        if no_header:
+            csv_write.writerow(csv_head)  # 写入表头
+
+        for each_list in lines:
+            # 添加序号
+            each_list = [start_num] + each_list
+            csv_write.writerow(each_list)
+            # 序号 + 1
+            start_num += 1
+
+
+def creat_csv(path,header=None):
+    """
+    创建csv文件
+    :param path: 文件路径
+    :param header: 文件头
+    :return:
+    """
+    with open(path, 'w', newline='', encoding='utf-8') as f:
+        writer = csv.writer(f)
+        writer.writerow(header)
+
+def read_csv(path):
+    """
+    读取csv文件
+    :param path:
+    :return:
+    """
+    # 尝试使用不同的编码方式读取文件
+    encodings = ['utf-8', 'gbk', 'gb2312', 'gb18030']
+    for encoding in encodings:
+        try:
+            data = pd.read_csv(path, sep=',', encoding=encoding)
+            # 成功读取，但不打印信息
+            return data
+        except UnicodeDecodeError:
+            continue
+        except Exception as e:
+            # 只在调试模式下打印错误
+            # print(f"使用 {encoding} 编码读取文件时出错: {e}")
+            continue
+    
+    # 如果所有编码都失败，尝试二进制方式读取并转换
+    try:
+        with open(path, 'rb') as f:
+            content = f.read()
+        # 尝试检测编码
+        import chardet
+        detected = chardet.detect(content)
+        encoding = detected['encoding']
+        if encoding:
+            # print(f"检测到文件编码为: {encoding}")
+            data = pd.read_csv(path, sep=',', encoding=encoding)
+            return data
+    except Exception as e:
+        # print(f"无法读取文件: {e}")
+        pass
+    
+    # 如果所有方法都失败，创建一个空的DataFrame
+    # print(f"无法读取文件 {path}，创建空DataFrame")
+    if path.endswith('clock_in_records.csv'):
+        return pd.DataFrame(columns=['序号', '车辆牌照', '进入时间', '外出时间', '车辆类型'])
+    else:
+        return pd.DataFrame(columns=['序号', '车辆牌照', '照片路径', '登记日期', '截止日期', '业主姓名', '业主电话', '业主地址', '修改时间'])
+
+
+def save_csv_data(df, path):
+    """
+    保存修改后的识别数据
+    :param df:
+    :param path:
+    :return:
+    """
+    df['序号'] = range(1, len(df) + 1)
+    df.to_csv(path, index=False, encoding='utf-8')
+
+def get_remaining_num(pd_dada):
+    """
+    计算剩余车位数
+    :param pd_dada:
+    :return:
+    """
+    df1 = pd_dada.groupby(['车辆牌照'])['序号'].count()
+    # 数据库中已进入车辆 + 当前进入1辆车
+    entry_num = sum(df1 % 2 == 1) + 1
+    return entry_num
