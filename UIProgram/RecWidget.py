@@ -376,7 +376,8 @@ class Ui_RecForm(object):
         self.algorithm_combobox.addItem("YOLOV8+CNN主算法")
         self.algorithm_combobox.addItem("HyperLPR (基础版)")
         self.algorithm_combobox.addItem("Chinese LPR Transformer")
-        self.algorithm_combobox.setCurrentIndex(0)  # 默认选择YOLO+LPRNet
+        self.algorithm_combobox.addItem("YOLO-OBB 旋转框 + LPRNet")
+        self.algorithm_combobox.setCurrentIndex(3)  # 默认用新的 OBB 流程（实测整牌准确率最高）
         self.algorithm_combobox.setObjectName("algorithm_combobox")
         
         # 车牌处理区域

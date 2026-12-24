@@ -1,21 +1,23 @@
 # encoding:utf-8
+# 必须在 torch 之前加载 onnxruntime，避免 Windows 下 OpenMP 运行库冲突导致进程崩溃
+try:
+    import onnxruntime  # noqa: F401
+except Exception:
+    pass
 import cv2
 from PyQt5.QtGui import QPixmap, QImage
 import numpy as np
 from PIL import Image,ImageDraw,ImageFont
 import csv
 import pandas as pd
-from hyperlpr import *
 import os
+import threading
 import torch
-from YOLOv8v5PlateModel import YOLOv8v5PlateDetector, transform
-from LPRNet import LPRNet, CHARS
 # 替代QtFusion的abs_path函数
 def abs_path(path):
     return os.path.abspath(path)
 from PlateEnhancement import enhance_blurry_plate, correct_plate_perspective_enhanced, create_comparison_image, correct_plate_skew_advanced, correct_plate_rotation, correct_plate_simple
 from PlateColorModel import detect_dominant_color
-from ChineseLPRTransformerModel import ChineseLPRTransformerDetector
 import platform
 import math
 
@@ -76,7 +78,7 @@ def get_font_path():
                 # 测试字体是否能加载并支持中文
                 test_font = ImageFont.truetype(font_path, 20)
                 # 简单测试中文字符
-                test_font.getsize('吉')
+                test_font.getbbox('吉')
                 print(f"Found suitable Chinese font: {font_path}")
                 return font_path
             except Exception as e:
@@ -170,12 +172,11 @@ def drawRectBox(image, rect, addText, font=None):
         img = Image.fromarray(image)
         draw = ImageDraw.Draw(img)
 
-        # 检查字体是否支持中文字符
-        if font and hasattr(font, 'getsize'):
+        # 检查字体是否支持中文字符（兼容 Pillow 10+ 移除 getsize 的情况）
+        if font and hasattr(font, 'getbbox'):
             try:
-                # 测试字体是否能正确渲染中文
                 test_text = addText[:1] if addText else "测"
-                font.getsize(test_text)
+                font.getbbox(test_text)
                 draw.text((rect[0] + 1, rect[1] - 25), addText, (255, 255, 255), font=font)
             except Exception as font_error:
                 print(f"Font rendering error: {font_error}")
@@ -201,54 +202,117 @@ def drawRectBox(image, rect, addText, font=None):
 
 def info_entry_detect(img):
     """
-    使用HyperLPR识别车牌号
-    :param img:
-    :return:
+    使用 HyperLPR3 识别车牌号
+    :param img: 输入图像
+    :return: (标注图像, 车牌号, [x1, y1, x2, y2])
     """
-    res_all = HyperLPR_plate_recognition(img)
+    with inference_lock:
+        catcher = initialize_hyperlpr()
+        res_all = catcher(img)
+        if not res_all:
+            return img, None, None
+        # hyperlpr3 返回 [plate_code, rec_confidence, plate_type, [x1, y1, x2, y2]]
+        res = res_all[0][0]
+        boxes = [int(round(v)) for v in res_all[0][3][:4]]
+        image = drawRectBox(img, boxes, res)
+        return image, res, boxes
 
-    if len(res_all) == 0:
-        return img, None, None
-    # 车牌号、置信度、车牌区域
-    res, conf, boxes = res_all[0]
-    image = drawRectBox(img, boxes, res)
-    return image, res, boxes
-
-# 初始化YOLO车牌检测器
+# 初始化模型与并发锁
 plate_detector = None
 transformer_detector = None
+obb_detector = None
+_hyperlpr_catcher = None
+_model_init_lock = threading.Lock()
+inference_lock = threading.RLock()
 
 def initialize_yolo_lprnet():
     """
-    初始化YOLO车牌检测器和LPRNet识别模型
+    初始化YOLO车牌检测器和LPRNet识别模型（线程安全懒加载）
     """
     global plate_detector
     if plate_detector is None:
-        plate_detector = YOLOv8v5PlateDetector()
-        yolo_model_path = abs_path('weights/best-yolov8n.pt')  # 或 'best-yolov5nu.pt'，取决于你想用哪个模型
-        lpr_model_path = abs_path('weights/Final_LPRNet_model.pth')
-        try:
-            plate_detector.load_model(yolo_model_path, lpr_model_path)
-        except Exception as e:
-            print(f"Error initializing models: {str(e)}")
-            raise
+        with _model_init_lock:
+            if plate_detector is None:
+                from YOLOv8v5PlateModel import YOLOv8v5PlateDetector
+                detector = YOLOv8v5PlateDetector()
+                yolo_model_path = abs_path('weights/best-yolov8n.pt')
+                lpr_model_path = abs_path('weights/Final_LPRNet_model.pth')
+                detector.load_model(yolo_model_path, lpr_model_path)
+                plate_detector = detector
     return plate_detector
 
 def initialize_chinese_lpr_transformer():
     """
-    初始化Chinese LPR Transformer车牌识别模型
+    初始化Chinese LPR Transformer车牌识别模型（线程安全懒加载）
     """
     global transformer_detector
     if transformer_detector is None:
-        transformer_detector = ChineseLPRTransformerDetector()
-        yolo_model_path = abs_path('weights/best-yolov8n.pt')
-        lpr_model_path = abs_path('chinese-lpr-transformer-main/last_model.pth')
-        try:
-            transformer_detector.load_model(yolo_model_path, lpr_model_path)
-        except Exception as e:
-            print(f"Error initializing Chinese LPR Transformer models: {str(e)}")
-            raise
+        with _model_init_lock:
+            if transformer_detector is None:
+                from ChineseLPRTransformerModel import ChineseLPRTransformerDetector
+                detector = ChineseLPRTransformerDetector()
+                yolo_model_path = abs_path('weights/best-yolov8n.pt')
+                lpr_model_path = abs_path('chinese-lpr-transformer-main/last_model.pth')
+                detector.load_model(yolo_model_path, lpr_model_path)
+                transformer_detector = detector
     return transformer_detector
+
+def initialize_hyperlpr():
+    """初始化 HyperLPR3 识别器（线程安全懒加载）"""
+    global _hyperlpr_catcher
+    if _hyperlpr_catcher is None:
+        with _model_init_lock:
+            if _hyperlpr_catcher is None:
+                import hyperlpr3 as lpr3
+                _hyperlpr_catcher = lpr3.LicensePlateCatcher(
+                    inference=lpr3.INFER_ONNX_RUNTIME,
+                    detect_level=lpr3.DETECT_LEVEL_LOW,
+                )
+    return _hyperlpr_catcher
+
+def initialize_obb_lprnet():
+    """
+    初始化 YOLO-OBB 检测器 + LPRNet 识别器（线程安全懒加载）
+    OBB 模型：第二轮全量训练 ccpd2019_obb（mAP50 0.990 / mAP50-95 0.939）
+    LPRNet：yolov8-lprnet-plate 的 best_LPRNet_model.pth（整牌准确率 0.9745）
+    """
+    global obb_detector
+    if obb_detector is None:
+        with _model_init_lock:
+            if obb_detector is None:
+                from OBBPlateDetector import OBBPlateDetector, DEFAULT_OBB_WEIGHTS, DEFAULT_LPR_WEIGHTS
+                detector = OBBPlateDetector()
+                detector.load_model(DEFAULT_OBB_WEIGHTS, DEFAULT_LPR_WEIGHTS)
+                obb_detector = detector
+    return obb_detector
+
+def _draw_obb_quad(image, quad, color=(0, 255, 0)):
+    """画出旋转四边框（OBB 的实际输出），比水平框更能反映真实贴合度"""
+    try:
+        pts = np.asarray(quad, dtype=np.int32).reshape(-1, 1, 2)
+        cv2.polylines(image, [pts], True, color, 2, cv2.LINE_AA)
+        for p in pts.reshape(-1, 2):
+            cv2.circle(image, tuple(int(v) for v in p), 3, (0, 0, 255), -1, cv2.LINE_AA)
+    except Exception:
+        pass
+    return image
+
+def _make_obb_comparison(crop, corrected, text=""):
+    """原框内截图 vs 矫正结果的上下对比图（高度统一）"""
+    if crop is None or corrected is None or crop.size == 0:
+        return None
+    h = 120
+    def _fit(img):
+        scale = h / max(img.shape[0], 1)
+        w = max(int(img.shape[1] * scale), 1)
+        return cv2.resize(img, (w, h), interpolation=cv2.INTER_CUBIC)
+    top, bot = _fit(crop), _fit(corrected)
+    width = max(top.shape[1], bot.shape[1])
+    def _pad(img):
+        out = np.zeros((h, width, 3), dtype=np.uint8)
+        out[:, :img.shape[1]] = img
+        return out
+    return np.vstack([_pad(top), _pad(bot)])
 
 def correct_plate_perspective(img, bbox):
     """
@@ -540,6 +604,44 @@ def info_entry_detect_transformer(img):
     # 如果所有结果都无效
     return img, None, None, None, None, None, None
 
+def info_entry_detect_obb(img):
+    """
+    使用 YOLO-OBB + LPRNet 识别车牌号和颜色
+    与 info_entry_detect_yolo_with_color 返回一致：
+    (标注图像, 车牌号, 车牌区域, 矫正后车牌, 车牌颜色, 原始车牌块, 对比图)
+    """
+    detector = initialize_obb_lprnet()
+
+    processed_img = detector.preprocess(img.copy())
+    results = detector.predict(processed_img)
+    processed_results = detector.postprocess(results)
+
+    if not processed_results:
+        return img, None, None, None, None, None, None
+
+    for result in processed_results:
+        if not result.get('plate_number'):
+            continue
+        plate_number = result['plate_number']
+        plate_color = result.get('plate_color', '未知')
+        boxes = [int(round(v)) for v in result['bbox']]
+        corrected_plate = result.get('corrected')
+        original_plate = result.get('raw')
+
+        x1, y1, x2, y2 = boxes
+        crop = img[max(0, y1):y2, max(0, x1):x2]
+        comparison_image = _make_obb_comparison(crop, corrected_plate)
+
+        font = init_font()
+        image = drawRectBox(img, boxes, f"{plate_number} ({plate_color})", font)
+        image = _draw_obb_quad(image, result.get('quad'))
+        return image, plate_number, boxes, corrected_plate, plate_color, original_plate, comparison_image
+
+    # 只检测到框但没识别出字符，也把框画出来
+    first = processed_results[0]
+    image = _draw_obb_quad(img, first.get('quad'))
+    return image, None, None, None, None, None, None
+
 def detect_plate_with_algorithm(img, algorithm="YOLO+LPRNet"):
     """
     使用指定算法进行车牌识别的统一接口
@@ -548,48 +650,28 @@ def detect_plate_with_algorithm(img, algorithm="YOLO+LPRNet"):
     :return: 统一格式的识别结果
     """
     try:
-        if algorithm == "YOLO+LPRNet":
-            return info_entry_detect_yolo_with_color(img)
-        elif algorithm == "HyperLPR":
-            # 修复HyperLPR的OpenCV兼容性问题
-            import cv2
-            # 检查OpenCV版本并添加兼容性支持
-            if not hasattr(cv2, 'estimateRigidTransform'):
-                def estimateRigidTransform(src, dst, fullAffine):
-                    # 使用新的API替代已废弃的estimateRigidTransform
-                    if fullAffine:
-                        transform_matrix, _ = cv2.estimateAffine2D(src, dst)
-                    else:
-                        transform_matrix, _ = cv2.estimateAffinePartial2D(src, dst)
-                    return transform_matrix
-                cv2.estimateRigidTransform = estimateRigidTransform
-            
-            # HyperLPR返回格式需要适配
-            result = info_entry_detect(img)
-            if len(result) == 3:
-                image, plate_number, boxes = result
-                if plate_number:
-                    # HyperLPR没有颜色检测，使用默认方法
+        with inference_lock:
+            if algorithm == "YOLO+LPRNet":
+                return info_entry_detect_yolo_with_color(img)
+            elif algorithm == "YOLO-OBB+LPRNet":
+                return info_entry_detect_obb(img)
+            elif algorithm == "HyperLPR":
+                image, plate_number, boxes = info_entry_detect(img)
+                if plate_number and boxes:
                     try:
                         x1, y1, x2, y2 = boxes
                         cutout = img[y1:y2, x1:x2]
                         plate_color = detect_dominant_color(cv2.resize(cutout, (94, 24)))
-                    except Exception as e:
+                    except Exception:
                         plate_color = "未知"
-                    
-                    # 进行车牌透视矫正和增强
                     corrected_plate, original_plate, comparison_image = correct_plate_perspective_with_enhancement(img, boxes)
-                    
                     return image, plate_number, boxes, corrected_plate, plate_color, original_plate, comparison_image
-                else:
-                    return image, None, None, None, None, None, None
+                return image, None, None, None, None, None, None
+            elif algorithm == "Chinese LPR Transformer":
+                return info_entry_detect_transformer(img)
             else:
+                print(f"未知算法: {algorithm}")
                 return img, None, None, None, None, None, None
-        elif algorithm == "Chinese LPR Transformer":
-            return info_entry_detect_transformer(img)
-        else:
-            print(f"未知算法: {algorithm}")
-            return img, None, None, None, None, None, None
     except Exception as e:
         print(f"算法 {algorithm} 执行出错: {str(e)}")
         return img, None, None, None, None, None, None
@@ -631,7 +713,7 @@ def cvimg_to_qpiximg(cvimg):
 
 def save_video():
     # VideoCapture方法是cv2库提供的读取视频方法
-    cap = cv2.VideoCapture('C:\\Users\\xxx\\Desktop\\sweet.mp4')
+    cap = cv2.VideoCapture('sweet.mp4')
     # 设置需要保存视频的格式"xvid"
     # 该参数是MPEG-4编码类型，文件名后缀为.avi
     fourcc = cv2.VideoWriter_fourcc(*'XVID')
@@ -641,7 +723,7 @@ def save_video():
     size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
     # VideoWriter方法是cv2库提供的保存视频方法
     # 按照设置的格式来out输出
-    out = cv2.VideoWriter('C:\\Users\\xxx\\Desktop\\out.avi', fourcc, fps, size)
+    out = cv2.VideoWriter('out.avi', fourcc, fps, size)
 
     # 确定视频打开并循环读取
     while (cap.isOpened()):
@@ -728,42 +810,17 @@ def read_csv(path):
     :param path:
     :return:
     """
-    # 尝试使用不同的编码方式读取文件
-    encodings = ['utf-8', 'gbk', 'gb2312', 'gb18030']
+    # 尝试使用常见的编码方式读取文件
+    encodings = ['utf-8-sig', 'utf-8', 'gbk', 'gb18030']
     for encoding in encodings:
         try:
-            data = pd.read_csv(path, sep=',', encoding=encoding)
-            # 成功读取，但不打印信息
-            return data
-        except UnicodeDecodeError:
+            return pd.read_csv(path, sep=',', encoding=encoding)
+        except Exception:
             continue
-        except Exception as e:
-            # 只在调试模式下打印错误
-            # print(f"使用 {encoding} 编码读取文件时出错: {e}")
-            continue
-    
-    # 如果所有编码都失败，尝试二进制方式读取并转换
-    try:
-        with open(path, 'rb') as f:
-            content = f.read()
-        # 尝试检测编码
-        import chardet
-        detected = chardet.detect(content)
-        encoding = detected['encoding']
-        if encoding:
-            # print(f"检测到文件编码为: {encoding}")
-            data = pd.read_csv(path, sep=',', encoding=encoding)
-            return data
-    except Exception as e:
-        # print(f"无法读取文件: {e}")
-        pass
-    
-    # 如果所有方法都失败，创建一个空的DataFrame
-    # print(f"无法读取文件 {path}，创建空DataFrame")
+
     if path.endswith('clock_in_records.csv'):
-        return pd.DataFrame(columns=['序号', '车辆牌照', '进入时间', '外出时间', '车辆类型'])
-    else:
-        return pd.DataFrame(columns=['序号', '车辆牌照', '照片路径', '登记日期', '截止日期', '业主姓名', '业主电话', '业主地址', '修改时间'])
+        return pd.DataFrame(columns=['序号', '车辆牌照', '车牌颜色', '进入时间', '外出时间', '车辆类型'])
+    return pd.DataFrame(columns=['序号', '车辆牌照', '车牌颜色', '照片路径', '登记日期', '截止日期', '业主姓名', '业主电话', '业主地址', '修改时间'])
 
 
 def save_csv_data(df, path):

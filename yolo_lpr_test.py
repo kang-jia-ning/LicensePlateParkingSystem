@@ -3,7 +3,8 @@ import cv2
 import numpy as np
 import argparse
 from YOLOv8v5PlateModel import YOLOv8v5PlateDetector
-from QtFusion.path import abs_path
+def abs_path(path):
+    return os.path.abspath(path)
 import sys
 import platform
 import os

@@ -3,7 +3,8 @@ import argparse
 import torch
 import yaml
 from ultralytics import YOLO
-from QtFusion.path import abs_path
+def abs_path(path, path_type='current'):
+    return os.path.abspath(path)
 
 device = "0" if torch.cuda.is_available() else "cpu"
 
@@ -28,15 +29,15 @@ def train_model(model_version='v8'):
             yaml.safe_dump(data, file, sort_keys=False)
 
     if model_version == 'v5':
-        # 使用YOLOv8模型
-        print("正在使用YOLOv8模型进行训练...")
-        model = YOLO(abs_path('./weights/yolov8n.pt', path_type='current'), task='detect')
-        model_name = 'train_v8_' + data_name
-    else:
         # 使用YOLOv5模型
         print("正在使用YOLOv5模型进行训练...")
         model = YOLO(abs_path('./weights/yolov5nu.pt', path_type='current'), task='detect')
         model_name = 'train_v5_' + data_name
+    else:
+        # 使用YOLOv8模型
+        print("正在使用YOLOv8模型进行训练...")
+        model = YOLO(abs_path('./weights/yolov8n.pt', path_type='current'), task='detect')
+        model_name = 'train_v8_' + data_name
 
     # 开始训练模型
     results = model.train(

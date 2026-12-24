@@ -5,7 +5,7 @@ import torch
 import torch.nn as nn
 import torchvision.transforms as transforms
 from PlateColorModel import detect_dominant_color
-from datasets.VehicleLicense.label_name import Chinese_name
+from plate_labels import Chinese_name
 from ultralytics import YOLO
 from ultralytics.utils.torch_utils import select_device
 import sys
@@ -102,7 +102,7 @@ class ChineseLPRTransformerDetector(Detector):
         )
         
         # 加载预训练权重
-        checkpoint = torch.load(lpr_model_path, map_location=self.device)
+        checkpoint = torch.load(lpr_model_path, map_location=self.device, weights_only=False)
         if 'model_state_dict' in checkpoint:
             self.lpr_model.load_state_dict(checkpoint['model_state_dict'])
         else:

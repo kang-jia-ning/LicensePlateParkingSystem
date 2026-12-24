@@ -20,7 +20,7 @@ def cv_imread(path):
 
 from LPRNet import LPRNet, CHARS
 from PlateColorModel import detect_dominant_color
-from datasets.VehicleLicense.label_name import Chinese_name  # 从datasets库中导入Chinese_name字典，用于获取类别的中文名称
+from plate_labels import Chinese_name  # 从项目源码导入Chinese_name字典，避免依赖被忽略的数据集目录
 from ultralytics import YOLO  # 从ultralytics库中导入YOLO类，用于加载YOLO模型
 from ultralytics.utils.torch_utils import select_device  # 从ultralytics库中导入select_device函数，用于选择设备
 
@@ -73,7 +73,7 @@ class YOLOv8v5PlateDetector(Detector):  # 定义YOLOv8Detector类，继承自Det
         self.device = select_device(self.params['device'])  # 选择设备
         self.model = YOLO(yolo_model_path, )
         self.lpr_model = LPRNet(lpr_max_len=8, phase=False, class_num=len(CHARS), dropout_rate=0).to(self.device)  # 初始化LPRNet模型
-        self.lpr_model.load_state_dict(torch.load(lpr_model_path, map_location=self.device))  # 加载LPRNet模型权重
+        self.lpr_model.load_state_dict(torch.load(lpr_model_path, map_location=self.device, weights_only=False))  # 加载本地可信LPRNet权重
         self.lpr_model.eval()  # 设置LPRNet模型为评估模式
 
         # 获取类别名称字典并将其转换为中文（如果适用）

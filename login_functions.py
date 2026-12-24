@@ -1,6 +1,9 @@
 # coding:utf-8
 from PyQt5 import QtWidgets as qw
 
+import user_auth
+
+
 class Loginfunctions():
     def __init__(self, dbPath, conn, cursor, ui, MainWindow):
         self.dbPath = dbPath
@@ -9,143 +12,66 @@ class Loginfunctions():
         self.ui = ui
         self.MainWindow = MainWindow
 
-    def user_create(self):
-        user_name = self.ui.lineEditUserName.text()
-        user_pwd = self.ui.lineEditPassword.text()
-        sql = "insert into users (username,password) values ('%s','%s')" % (user_name, user_pwd)
+    def _info(self, text):
+        qw.QMessageBox.information(self.MainWindow, '消息', text)
+
+    def _close_conn(self):
         try:
-            # 向数据库插入数据
-            self.cursor.execute(sql)
-            self.conn.commit()
-        except:
-            self.conn.rollback()
-
-    def user_delete(self):
-        user_name = self.ui.lineEditUserName.text()
-        user_pwd = self.ui.lineEditPassword.text()
-        sql = "delete from users where username='%s' and password='%s'" % (user_name, user_pwd)
-        try:
-            # 向数据库插入数据
-            self.cursor.execute(sql)
-            self.conn.commit()
-        except:
-            self.conn.rollback()
-
-    def password_change(self):
-        user_name = self.ui.lineEditUserName.text()
-        user_pwd = self.ui.lineEditPassword.text()
-        sql = "update users set password='%s' where username='%s'" % (user_pwd, user_name)
-        try:
-            # 向数据库插入数据
-            self.cursor.execute(sql)
-            self.conn.commit()
-        except:
-            self.conn.rollback()
-
-    def user_deleter(self):
-        user_name = self.ui.lineEditUserName.text()
-        user_pwd = self.ui.lineEditPassword.text()
-        sql = "select * from users where username='%s' and password='%s'" % (user_name, user_pwd)
-        if len(user_name) == 0 or len(user_pwd) == 0:
-            qw.QMessageBox.information(self.MainWindow, '消息',
-                                       "您的用户名或密码不能为空")
-        else:
-            try:
-                self.cursor.execute(sql)
-                result = self.cursor.fetchall()
-                num = len(result)
-                # print(num)
-                if num == 1:
-                    qw.QMessageBox.information(self.MainWindow, '消息',
-                                               "用户注销成功")
-                    self.user_delete()
-                else:
-                    qw.QMessageBox.information(self.MainWindow, '消息',
-                                               "用户名或密码错误")
-            except:
-                self.conn.rollback()
-
-    def password_changer(self):
-        user_name = self.ui.lineEditUserName.text()
-        user_pwd = self.ui.lineEditPassword.text()
-        sql = "select * from users where username='%s'" % (user_name)
-        if len(user_name) == 0 or len(user_pwd) == 0:
-            qw.QMessageBox.information(self.MainWindow, '消息',
-                                       "您的用户名或密码不能为空")
-        else:
-            try:
-                self.cursor.execute(sql)
-                result = self.cursor.fetchall()
-                num = len(result)
-                # print(num)
-                if num == 1:
-                    qw.QMessageBox.information(self.MainWindow, '消息',
-                                               "密码修改成功")
-                    self.password_change()
-                else:
-                    qw.QMessageBox.information(self.MainWindow, '消息',
-                                               "您要密码修改的用户不存在")
-            except:
-                self.conn.rollback()
+            if self.cursor:
+                self.cursor.close()
+            if self.conn:
+                self.conn.close()
+        except Exception:
+            pass
 
     def user_register(self):
         user_name = self.ui.lineEditUserName.text()
         user_pwd = self.ui.lineEditPassword.text()
-        sql = "select * from users where username='%s'" % (user_name)
-        if len(user_name) == 0 or len(user_pwd) == 0:
-            qw.QMessageBox.information(self.MainWindow, '消息',
-                                       "您的用户名或密码不能为空！")
-        else:
-            try:
-                self.cursor.execute(sql)
-                result = self.cursor.fetchall()
-                num = len(result)
-                if num >= 1:
-                    qw.QMessageBox.information(self.MainWindow, '消息',
-                                               "用户已存在，请重新输入")
-                else:
-                    self.user_create()
-                    qw.QMessageBox.information(self.MainWindow, '消息',
-                                               "注册成功！")
-            except Exception as e:
-                self.conn.rollback()
+        try:
+            ok, msg = user_auth.register_user(self.dbPath, user_name, user_pwd)
+            if ok:
+                # 插入后刷新连接游标以保证句柄有效
+                self._close_conn()
+                self._reopen_conn()
+            self._info(msg)
+        except Exception:
+            self._info('注册失败，请稍后重试')
+
+    def password_changer(self):
+        user_name = self.ui.lineEditUserName.text()
+        user_pwd = self.ui.lineEditPassword.text()
+        try:
+            _, msg = user_auth.change_password(self.dbPath, user_name, user_pwd)
+            self._info(msg)
+        except Exception:
+            self._info('密码修改失败')
+
+    def user_deleter(self):
+        user_name = self.ui.lineEditUserName.text()
+        user_pwd = self.ui.lineEditPassword.text()
+        try:
+            _, msg = user_auth.delete_user(self.dbPath, user_name, user_pwd)
+            self._info(msg)
+        except Exception:
+            self._info('用户注销失败')
 
     def user_login(self):
         user_name = self.ui.lineEditUserName.text()
         user_pwd = self.ui.lineEditPassword.text()
-
-        if len(user_name) == 0 or len(user_pwd) == 0:
-            qw.QMessageBox.information(self.MainWindow, '消息',
-                                       "您的用户名或密码不能为空")
-            return
-
         try:
-            user_conform_sql = "select * from users where username='%s'" % (user_name)
-            self.cursor.execute(user_conform_sql)
-            result = self.cursor.fetchall()
-            num = len(result)
-            if num == 0:
-                qw.QMessageBox.information(self.MainWindow, '消息',
-                                           "用户名不存在，请先注册！")
-                return
-        except Exception as e:
-            print(e)
-            self.conn.rollback()
+            ok, msg = user_auth.verify_login(self.dbPath, user_name, user_pwd)
+        except Exception:
+            ok, msg = False, '登录校验出现异常，请重试'
+        if ok:
+            self._close_conn()
+            self.MainWindow.close()
+            self.MainWindow.main_win.show()
+        else:
+            self._info(msg)
 
-        try:
-            sql = "select * from users where username='%s' and password='%s'" % (user_name, user_pwd)
-            self.cursor.execute(sql)
-            result = self.cursor.fetchall()
-            num = len(result)
-            if num == 1:
-                self.cursor.close()
-                self.conn.close()
-                self.MainWindow.close()
-                self.MainWindow.main_win.show()
-            else:
-                qw.QMessageBox.information(self.MainWindow, '消息',
-                                           "密码错误,请重新输入密码！")
-        except Exception as e:
-            print(e)
-            self.conn.rollback()
-
+    def _reopen_conn(self):
+        import sqlite3
+        self.conn = sqlite3.connect(self.dbPath)
+        self.cursor = self.conn.cursor()
+        self.MainWindow.conn = self.conn
+        self.MainWindow.cur = self.cursor

@@ -9,6 +9,7 @@ from UIProgram.LoginWin import Ui_LoginWin
 from PyQt5.QtWidgets import  QMainWindow,QApplication,QWidget
 import os
 import Config
+import user_auth
 from main import MainWindow
 from PyQt5 import QtWidgets, QtGui, QtCore
 
@@ -44,6 +45,8 @@ class LoginMainWin(QMainWindow,Ui_LoginWin):
             self.conn = sqlite3.connect(self.dbPath)
             # '''创建游标'''
             self.cur = self.conn.cursor()
+        self.conn.commit()
+        user_auth.ensure_passwords_hashed(self.dbPath)
 
 
 if __name__ == "__main__":

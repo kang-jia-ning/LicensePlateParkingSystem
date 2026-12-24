@@ -1,0 +1,119 @@
+# -*- coding: utf-8 -*-
+"""后台车牌识别工作线程（Worker + QThread），推理期间不阻塞 UI 主线程"""
+import threading
+
+from PyQt5.QtCore import QObject, pyqtSignal, Qt
+
+import detect_tools as tools
+
+
+class PlateRecognitionWorker(QObject):
+    task_requested = pyqtSignal(object)
+    finished = pyqtSignal(object)
+    error = pyqtSignal(str)
+    status = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._busy = False
+        self._state_lock = threading.Lock()
+
+    def is_busy(self):
+        with self._state_lock:
+            return self._busy
+
+    def submit(self, image_bgr, algorithm, source, is_entry=True, file_path=''):
+        """投递一帧/一张图到后台推理。若上一帧仍在推理则直接丢弃，避免队列积压。"""
+        if image_bgr is None:
+            return False
+        with self._state_lock:
+            if self._busy:
+                return False
+            self._busy = True
+        task = {
+            'image': image_bgr.copy(),
+            'algorithm': algorithm,
+            'source': source,
+            'is_entry': bool(is_entry),
+            'file_path': file_path,
+        }
+        self.task_requested.emit(task)
+        return True
+
+    def _run_task(self, task):
+        payload = {
+            'image': task['image'],
+            'drawn_image': task['image'],
+            'plate': None,
+            'boxes': None,
+            'color': '未知',
+            'corrected': None,
+            'original_plate': None,
+            'comparison': None,
+            'source': task['source'],
+            'is_entry': task['is_entry'],
+            'file_path': task.get('file_path', ''),
+        }
+        try:
+            algorithm = task['algorithm']
+            if algorithm == 'YOLO+LPRNet' and tools.plate_detector is None:
+                self.status.emit('正在加载 YOLO+LPRNet 模型（首次加载需数秒）...')
+            elif algorithm == 'YOLO-OBB+LPRNet' and tools.obb_detector is None:
+                self.status.emit('正在加载 YOLO-OBB 模型（首次加载需数秒）...')
+            elif algorithm == 'HyperLPR':
+                self.status.emit('正在运行 HyperLPR 识别...')
+            elif algorithm == 'Chinese LPR Transformer' and tools.transformer_detector is None:
+                self.status.emit('正在加载 Transformer 识别模型...')
+
+            result = tools.detect_plate_with_algorithm(task['image'], algorithm)
+            values = list(result)
+            payload['drawn_image'] = values[0] if len(values) > 0 and values[0] is not None else task['image']
+            payload['plate'] = values[1] if len(values) > 1 else None
+            payload['boxes'] = values[2] if len(values) > 2 else None
+            payload['corrected'] = values[3] if len(values) > 3 else None
+            payload['color'] = values[4] if len(values) > 4 and values[4] else '未知'
+            payload['original_plate'] = values[5] if len(values) > 5 else None
+            payload['comparison'] = values[6] if len(values) > 6 else None
+            if payload['plate']:
+                self.status.emit(f"识别完成: {payload['plate']}")
+            else:
+                self.status.emit('未识别到车牌')
+        except Exception as e:
+            self.error.emit(str(e))
+        finally:
+            with self._state_lock:
+                self._busy = False
+            self.finished.emit(payload)
+
+
+class RecognitionThreadManager(QObject):
+    """封装 QThread 生命周期与 Worker 投递，便于 MainWindow 直接调用"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from PyQt5.QtCore import QThread
+        self.thread = QThread(self)
+        self.worker = PlateRecognitionWorker()
+        self.worker.moveToThread(self.thread)
+        self.worker.task_requested.connect(self.worker._run_task, Qt.QueuedConnection)
+        self.thread.start()
+
+    def submit(self, image_bgr, algorithm, source, is_entry=True, file_path=''):
+        return self.worker.submit(image_bgr, algorithm, source, is_entry, file_path)
+
+    @property
+    def finished_signal(self):
+        return self.worker.finished
+
+    @property
+    def error_signal(self):
+        return self.worker.error
+
+    @property
+    def status_signal(self):
+        return self.worker.status
+
+    def stop(self):
+        if self.thread.isRunning():
+            self.thread.quit()
+            self.thread.wait(2000)
