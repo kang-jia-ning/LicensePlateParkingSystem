@@ -452,12 +452,12 @@ class MainWindow(QMainWindow,Ui_MainWindow):
     def on_algorithm_changed(self, index):
         """算法切换回调函数"""
         algorithm_map = {
-            0: "YOLO+LPRNet (推荐)",
+            0: "YOLO+LPRNet",
             1: "HyperLPR (基础版)", 
             2: "Chinese LPR Transformer",
             3: "YOLO-OBB 旋转框 + LPRNet"
         }
-        selected_algorithm = algorithm_map.get(index, "YOLO+LPRNet (推荐)")
+        selected_algorithm = algorithm_map.get(index, "YOLO-OBB 旋转框 + LPRNet")
         print(f"\n=== 算法切换 ===")
         print(f"已切换到: {selected_algorithm}")
         print(f"切换时间: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
@@ -477,10 +477,10 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                 2: "Chinese LPR Transformer",
                 3: "YOLO-OBB+LPRNet"
             }
-            return algorithm_map.get(current_index, "YOLO+LPRNet")
+            return algorithm_map.get(current_index, "YOLO-OBB+LPRNet")
         except:
-            # 如果获取失败，返回默认算法
-            return "YOLO+LPRNet"
+            # 如果获取失败，返回默认 OBB 算法
+            return "YOLO-OBB+LPRNet"
 
     def init_voice_engine(self):
         """初始化单线程语音队列引擎"""
@@ -804,8 +804,10 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self._setup_tables()
         attach_whitelist_buttons(self.db, self.data_manage_page, on_changed=self._reload_data_caches)
 
-        # 应用默认算法偏好
-        default_alg_idx = int(self.settings_mgr.settings.get('default_algorithm_index', 0))
+        # 应用默认算法偏好（默认 3 = YOLO-OBB）
+        default_alg_idx = int(self.settings_mgr.settings.get('default_algorithm_index', 3))
+        if default_alg_idx not in (0, 1, 2, 3):
+            default_alg_idx = 3
         if hasattr(self.recognition_page, 'algorithm_combobox'):
             self.recognition_page.algorithm_combobox.setCurrentIndex(default_alg_idx)
 
@@ -852,7 +854,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
     def _on_settings_saved(self, old_settings, new_settings):
         self.access_control_enabled = new_settings['access_control_enabled']
         if hasattr(self.recognition_page, 'algorithm_combobox'):
-            self.recognition_page.algorithm_combobox.setCurrentIndex(int(new_settings.get('default_algorithm_index', 0)))
+            self.recognition_page.algorithm_combobox.setCurrentIndex(int(new_settings.get('default_algorithm_index', 3)))
         self.stats_page.refresh()
 
     def time_show_fun(self):

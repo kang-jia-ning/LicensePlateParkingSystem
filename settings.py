@@ -19,7 +19,7 @@ DEFAULT_SETTINGS = {
     'udp_client_ip': getattr(Config, 'UDP_CLIENT_IP', '192.168.181.164'),
     'udp_client_port': getattr(Config, 'UDP_CLIENT_PORT', 65319),
     'recognition_cooldown_seconds': 10,
-    'default_algorithm_index': 0,
+    'default_algorithm_index': 3,
 }
 
 _NON_NEGATIVE_INTS = {'free_minutes', 'recognition_cooldown_seconds'}
@@ -85,7 +85,7 @@ def _validate_settings(raw):
     if 'default_algorithm_index' in raw:
         try:
             value = int(raw['default_algorithm_index'])
-            if value in (0, 1, 2):
+            if value in (0, 1, 2, 3):
                 validated['default_algorithm_index'] = value
         except (TypeError, ValueError):
             pass

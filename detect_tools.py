@@ -666,9 +666,9 @@ def detect_plate_with_algorithm(img, algorithm="YOLO+LPRNet"):
     try:
         with inference_lock:
             if algorithm == "YOLO+LPRNet":
-                return info_entry_detect_yolo_with_color(img)
+                res = info_entry_detect_yolo_with_color(img)
             elif algorithm == "YOLO-OBB+LPRNet":
-                return info_entry_detect_obb(img)
+                res = info_entry_detect_obb(img)
             elif algorithm == "HyperLPR":
                 image, plate_number, boxes = info_entry_detect(img)
                 if plate_number and boxes:
@@ -679,13 +679,21 @@ def detect_plate_with_algorithm(img, algorithm="YOLO+LPRNet"):
                     except Exception:
                         plate_color = "未知"
                     corrected_plate, original_plate, comparison_image = correct_plate_perspective_with_enhancement(img, boxes)
-                    return image, plate_number, boxes, corrected_plate, plate_color, original_plate, comparison_image
-                return image, None, None, None, None, None, None
+                    res = (image, plate_number, boxes, corrected_plate, plate_color, original_plate, comparison_image)
+                else:
+                    res = (image, None, None, None, None, None, None)
             elif algorithm == "Chinese LPR Transformer":
-                return info_entry_detect_transformer(img)
+                res = info_entry_detect_transformer(img)
             else:
                 print(f"未知算法: {algorithm}")
                 return img, None, None, None, None, None, None
+
+            # 所有算法统一做车牌格式兜底，避免 6 位/乱码串触发道闸或写库
+            from plate_validate import validate_plate
+            if len(res) > 1 and res[1] and not validate_plate(res[1]):
+                print(f"[格式校验] 拦截非法车牌串「{res[1]}」（算法 {algorithm}）")
+                res = tuple([img] + [None] * (len(res) - 1))
+            return res
     except Exception as e:
         print(f"算法 {algorithm} 执行出错: {str(e)}")
         return img, None, None, None, None, None, None

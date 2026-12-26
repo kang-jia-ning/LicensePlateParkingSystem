@@ -238,9 +238,10 @@ class SettingsPage(QWidget):
         alg_box = QGroupBox('识别偏好')
         alg_form = QFormLayout(alg_box)
         self.combo_default_alg = QComboBox()
-        self.combo_default_alg.addItem('YOLO+LPRNet（推荐）')
+        self.combo_default_alg.addItem('YOLO+LPRNet')
         self.combo_default_alg.addItem('HyperLPR（轻量基础版）')
         self.combo_default_alg.addItem('Chinese LPR Transformer')
+        self.combo_default_alg.addItem('YOLO-OBB 旋转框 + LPRNet（推荐）')
         alg_form.addRow('默认识别算法', self.combo_default_alg)
         root.addWidget(alg_box)
 
@@ -281,7 +282,7 @@ class SettingsPage(QWidget):
         self.spin_server_port.setValue(int(s['udp_server_port']))
         self.edit_client_ip.setText(str(s['udp_client_ip']))
         self.spin_client_port.setValue(int(s['udp_client_port']))
-        self.combo_default_alg.setCurrentIndex(int(s.get('default_algorithm_index', 0)))
+        self.combo_default_alg.setCurrentIndex(int(s.get('default_algorithm_index', 3)))
         self._update_fee_hint()
 
     def save_settings(self):

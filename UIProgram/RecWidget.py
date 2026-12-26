@@ -373,10 +373,10 @@ class Ui_RecForm(object):
         font.setFamily("华文楷体")
         font.setPointSize(12)
         self.algorithm_combobox.setFont(font)
-        self.algorithm_combobox.addItem("YOLOV8+CNN主算法")
+        self.algorithm_combobox.addItem("YOLO+LPRNet")
         self.algorithm_combobox.addItem("HyperLPR (基础版)")
         self.algorithm_combobox.addItem("Chinese LPR Transformer")
-        self.algorithm_combobox.addItem("YOLO-OBB 旋转框 + LPRNet")
+        self.algorithm_combobox.addItem("YOLO-OBB 旋转框 + LPRNet（推荐）")
         self.algorithm_combobox.setCurrentIndex(3)  # 默认用新的 OBB 流程（实测整牌准确率最高）
         self.algorithm_combobox.setObjectName("algorithm_combobox")
         
