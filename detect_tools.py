@@ -286,16 +286,29 @@ def initialize_obb_lprnet():
                 obb_detector = detector
     return obb_detector
 
+def draw_obb_plate(image, quad, label="", color=(0, 255, 0)):
+    """只画 OBB 旋转四边框与角点，不画水平外接框"""
+    try:
+        pts = np.asarray(quad, dtype=np.int32).reshape(4, 2)
+        out = image.copy()
+        cv2.polylines(out, [pts.reshape(-1, 1, 2)], True, color, 2, cv2.LINE_AA)
+        for px, py in pts:
+            cv2.circle(out, (int(px), int(py)), 4, (0, 0, 255), -1, cv2.LINE_AA)
+        if label:
+            tx = max(0, int(pts[:, 0].min()))
+            ty = max(0, int(pts[:, 1].min()) - 30)
+            try:
+                out = cv2AddChineseText(out, label, (tx, ty), (0, 255, 0), 24)
+            except Exception:
+                cv2.putText(out, str(label), (tx, max(20, ty + 20)),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
+        return out
+    except Exception:
+        return image
+
 def _draw_obb_quad(image, quad, color=(0, 255, 0)):
     """画出旋转四边框（OBB 的实际输出），比水平框更能反映真实贴合度"""
-    try:
-        pts = np.asarray(quad, dtype=np.int32).reshape(-1, 1, 2)
-        cv2.polylines(image, [pts], True, color, 2, cv2.LINE_AA)
-        for p in pts.reshape(-1, 2):
-            cv2.circle(image, tuple(int(v) for v in p), 3, (0, 0, 255), -1, cv2.LINE_AA)
-    except Exception:
-        pass
-    return image
+    return draw_obb_plate(image, quad, label="", color=color)
 
 def _make_obb_comparison(crop, corrected, text=""):
     """原框内截图 vs 矫正结果的上下对比图（高度统一）"""
@@ -607,8 +620,9 @@ def info_entry_detect_transformer(img):
 def info_entry_detect_obb(img):
     """
     使用 YOLO-OBB + LPRNet 识别车牌号和颜色
-    与 info_entry_detect_yolo_with_color 返回一致：
-    (标注图像, 车牌号, 车牌区域, 矫正后车牌, 车牌颜色, 原始车牌块, 对比图)
+    返回 8 元组：
+    (标注图像, 车牌号, 水平外接框[仅业务裁剪用], 矫正后车牌, 车牌颜色, 原始车牌块, 对比图, OBB四角点)
+    标注图像本身只画旋转四边框，不画水平框。
     """
     detector = initialize_obb_lprnet()
 
@@ -617,7 +631,7 @@ def info_entry_detect_obb(img):
     processed_results = detector.postprocess(results)
 
     if not processed_results:
-        return img, None, None, None, None, None, None
+        return img, None, None, None, None, None, None, None
 
     for result in processed_results:
         if not result.get('plate_number'):
@@ -627,20 +641,20 @@ def info_entry_detect_obb(img):
         boxes = [int(round(v)) for v in result['bbox']]
         corrected_plate = result.get('corrected')
         original_plate = result.get('raw')
+        quad = result.get('quad')
 
         x1, y1, x2, y2 = boxes
         crop = img[max(0, y1):y2, max(0, x1):x2]
         comparison_image = _make_obb_comparison(crop, corrected_plate)
 
-        font = init_font()
-        image = drawRectBox(img, boxes, f"{plate_number} ({plate_color})", font)
-        image = _draw_obb_quad(image, result.get('quad'))
-        return image, plate_number, boxes, corrected_plate, plate_color, original_plate, comparison_image
+        image = draw_obb_plate(img, quad, f"{plate_number} ({plate_color})")
+        return (image, plate_number, boxes, corrected_plate, plate_color,
+                original_plate, comparison_image, quad)
 
-    # 只检测到框但没识别出字符，也把框画出来
+    # 只检测到框但没识别出字符，也把旋转框画出来
     first = processed_results[0]
-    image = _draw_obb_quad(img, first.get('quad'))
-    return image, None, None, None, None, None, None
+    image = draw_obb_plate(img, first.get('quad'))
+    return image, None, None, None, None, None, None, first.get('quad')
 
 def detect_plate_with_algorithm(img, algorithm="YOLO+LPRNet"):
     """

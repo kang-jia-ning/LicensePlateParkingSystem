@@ -50,6 +50,7 @@ class PlateRecognitionWorker(QObject):
             'corrected': None,
             'original_plate': None,
             'comparison': None,
+            'quad': None,
             'source': task['source'],
             'is_entry': task['is_entry'],
             'file_path': task.get('file_path', ''),
@@ -74,6 +75,7 @@ class PlateRecognitionWorker(QObject):
             payload['color'] = values[4] if len(values) > 4 and values[4] else '未知'
             payload['original_plate'] = values[5] if len(values) > 5 else None
             payload['comparison'] = values[6] if len(values) > 6 else None
+            payload['quad'] = values[7] if len(values) > 7 else None
             if payload['plate']:
                 self.status.emit(f"识别完成: {payload['plate']}")
             else:

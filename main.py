@@ -463,8 +463,9 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         print(f"切换时间: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         print("算法切换成功！\n")
         
-        # 可以在这里添加算法切换的具体逻辑
-        # 比如重新加载模型等
+        # 切换算法后清掉上一帧的四角点缓存，避免把旧算法的框留在新画面上
+        self.last_quad = None
+        self.boxes = None
     
     def get_selected_algorithm(self):
         """获取当前选择的识别算法"""
@@ -1112,6 +1113,22 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self.timer_camera.start(30)
         self.timer_camera.timeout.connect(self.open_frame)
 
+    def _draw_live_overlay(self, frame):
+        """实时预览叠加框：选 OBB 算法时画旋转四边框，其它算法保持原水平框"""
+        if self.get_selected_algorithm() == 'YOLO-OBB+LPRNet':
+            q = getattr(self, 'last_quad', None)
+            if q is not None:
+                label = str(self.res) if getattr(self, 'res', None) else ""
+                return tools.draw_obb_plate(frame, q, label=label)
+            return frame
+
+        preview_img = frame
+        if getattr(self, 'boxes', None) is not None and getattr(self, 'res', None):
+            preview_img = frame.copy()
+            b = self.boxes
+            cv2.rectangle(preview_img, (int(b[0]), int(b[1])), (int(b[2]), int(b[3])), (0, 255, 0), 2)
+        return preview_img
+
     def open_frame(self):
         """统一视频/录入摄像头取帧循环：主线程只负责显示，模型推理交给后台线程"""
         if self.cap is None:
@@ -1124,11 +1141,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
         current_index = self.qls.currentIndex()
         # 录入页相机在预览上直接绘制最近识别到的框，识别页视频同样如此
-        preview_img = frame
-        if getattr(self, 'boxes', None) is not None and getattr(self, 'res', None):
-            preview_img = frame.copy()
-            b = self.boxes
-            cv2.rectangle(preview_img, (int(b[0]), int(b[1])), (int(b[2]), int(b[3])), (0, 255, 0), 2)
+        preview_img = self._draw_live_overlay(frame)
 
         img_width, img_height = self.get_resize_size(preview_img)
         resize_cvimg = cv2.resize(preview_img, (img_width, img_height))
@@ -1839,11 +1852,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             return
         self.cv_img = frame
 
-        preview_img = frame
-        if getattr(self, 'boxes', None) is not None and getattr(self, 'res', None):
-            preview_img = frame.copy()
-            b = self.boxes
-            cv2.rectangle(preview_img, (int(b[0]), int(b[1])), (int(b[2]), int(b[3])), (0, 255, 0), 2)
+        preview_img = self._draw_live_overlay(frame)
 
         self.img_width, self.img_height = self.get_resize_size(preview_img)
         resize_cvimg = cv2.resize(preview_img, (self.img_width, self.img_height))
@@ -1882,6 +1891,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
         self.res = plate
         self.boxes = boxes
+        self.last_quad = payload.get('quad')
         self.corrected_plate = payload.get('corrected')
         self.plate_color = color
         self.original_plate = payload.get('original_plate')
