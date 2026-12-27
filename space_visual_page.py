@@ -193,6 +193,11 @@ class SpaceVisualPage(QWidget):
             lbl.setStyleSheet(f'color: {color}; border: none;')
             lay.addWidget(lbl)
             self.card_labels[key] = lbl
+            try:
+                from ui_animations import attach_hover_lift
+                attach_hover_lift(box, hover_blur=22, hover_dy=5)
+            except Exception:
+                pass
             cards_row.addWidget(box)
         root.addLayout(cards_row)
 
@@ -581,11 +586,12 @@ class SpaceVisualPage(QWidget):
             self.current_floor = zones[0]['floor'] if zones else ''
 
         overall = self.db.get_overall_space_summary()
-        animate_label_value(self.card_labels['total'], overall['total_capacity'])
-        animate_label_value(self.card_labels['free'], overall['free_count'])
-        animate_label_value(self.card_labels['occupied'], overall['occupied_count'])
-        animate_label_value(self.card_labels['reserved'], overall['reserved_count'])
-        animate_label_value(self.card_labels['fault'], overall['fault_count'])
+        from ui_animations import animate_number
+        animate_number(self.card_labels['total'], overall['total_capacity'], duration_ms=520)
+        animate_number(self.card_labels['free'], overall['free_count'], duration_ms=520)
+        animate_number(self.card_labels['occupied'], overall['occupied_count'], duration_ms=520)
+        animate_number(self.card_labels['reserved'], overall['reserved_count'], duration_ms=520)
+        animate_number(self.card_labels['fault'], overall['fault_count'], duration_ms=520)
 
         self._rebuild_floor_buttons_if_needed(zones)
 

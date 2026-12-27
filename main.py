@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 from PyQt6.QtWidgets import QApplication , QMainWindow, QFileDialog, \
-    QMessageBox,QWidget,QHeaderView,QTableWidgetItem, QAbstractItemView, QStackedLayout,QDateEdit, \
+    QMessageBox,QWidget,QHeaderView,QTableWidgetItem, QAbstractItemView, QStackedLayout, QLayout, QDateEdit, \
     QDialog, QFormLayout, QDialogButtonBox, QLineEdit, QComboBox, QLabel, QVBoxLayout, QHBoxLayout, QScrollArea, QFrame
 from PyQt6.QtCore import QCoreApplication, QTimer, Qt, QThread, pyqtSignal,QSize, QDate
 from PyQt6.QtGui import QIcon, QGuiApplication, QPixmap
@@ -848,6 +848,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         )
 
         self.qls = QStackedLayout(self.ui.show_frame)
+        self.qls.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         self.qls.addWidget(self.recognition_page)      # 0
         self.qls.addWidget(self.info_entry_page)       # 1
         self.qls.addWidget(self.data_manage_page)      # 2
@@ -1127,17 +1128,14 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self.ui.frame.setStyleSheet('#frame { background-color: #0f172a; border: none; }')
         body_lay.addWidget(self.ui.frame)
 
-        right_scroll = QScrollArea(self.ui.Mainframe)
-        right_scroll.setObjectName('rightWorkScrollArea')
-        right_scroll.setWidgetResizable(True)
-        right_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        right_scroll.setStyleSheet('QScrollArea { background: #f1f5f9; border: none; }')
+        # 工作区直接挂载到主体布局：去掉外层 QScrollArea 包装。
+        # 原 QScrollArea 会以所有子页面 maximum(minimumSizeHint) 强制拉伸 show_frame，
+        # 导致可视高度被多撑出数十像素、把页面底部按钮挤出可视区。
         self.ui.show_frame.setStyleSheet('background-color: #f1f5f9;')
-        self.ui.show_frame.setMinimumSize(760, 640)
+        self.ui.show_frame.setMinimumSize(700, 480)
         self.ui.show_frame.setMaximumSize(16777215, 16777215)
-        right_scroll.setWidget(self.ui.show_frame)
-        body_lay.addWidget(right_scroll, 1)
-        self.right_scroll = right_scroll
+        body_lay.addWidget(self.ui.show_frame, 1)
+        self.right_scroll = None
 
         sb_lay = QVBoxLayout(self.ui.frame)
         sb_lay.setContentsMargins(12, 10, 12, 12)
@@ -1339,7 +1337,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
         self._reload_data_caches()
         if index == 5:
-            self.stats_page.refresh()
+            self.stats_page.refresh(animate_mode='from_zero')
         elif index == 6:
             self.settings_page.load_from_settings()
         elif index == 7:
@@ -1440,6 +1438,14 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         except Exception as _asst_err:
             self.assistant_widget = None
             print('Assistant widget skipped:', _asst_err)
+
+        # 全局 UI 动效：原生按钮悬停颜色渐变/按压回弹、卡片悬停浮起、页面切换淡入
+        try:
+            from ui_animations import install_global_motion
+            self._global_motion = install_global_motion(self)
+        except Exception as _anim_err:
+            self._global_motion = None
+            print('Global motion install skipped:', _anim_err)
 
     def _on_demo_sim_message(self, msg):
         try:

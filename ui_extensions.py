@@ -9,14 +9,24 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QLineEdit,
     QSpinBox, QDoubleSpinBox, QCheckBox, QPushButton, QGroupBox, QComboBox,
-    QFileDialog, QMessageBox, QGridLayout
+    QFileDialog, QMessageBox, QGridLayout, QFrame, QSizePolicy
 )
 
 import matplotlib
 matplotlib.rcParams['font.sans-serif'] = ['Microsoft YaHei', 'SimHei']
 matplotlib.rcParams['axes.unicode_minus'] = False
 from matplotlib.figure import Figure
-from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as _BaseFigureCanvas
+from PyQt6.QtCore import QSize
+
+
+class _StatsFigureCanvas(_BaseFigureCanvas):
+    """修复 matplotlib Qt 后端 sizeHint() 返回当前画布像素尺寸导致的
+    「sizeHint → 布局分配更高 → figure 再变大 → sizeHint 更大」正反馈问题，
+    固定返回合理逻辑尺寸建议，由外层布局与 QScrollArea 分配实际可视高度。"""
+
+    def sizeHint(self):
+        return QSize(900, 300)
 
 
 NAV_BTN_STYLE = """
@@ -50,59 +60,135 @@ ACTION_BTN_STYLE = """
 """
 
 
-def _create_card(title):
-    box = QGroupBox(title)
-    box.setStyleSheet('QGroupBox { font-family: "Microsoft YaHei UI"; font-weight: bold; font-size: 13px; border: 1px solid #e2e8f0; border-radius: 10px; background-color: #ffffff; margin-top: 20px; padding-top: 14px; } QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 10px; top: 0px; padding: 0 4px; }')
-    layout = QVBoxLayout(box)
-    value_label = QLabel('0')
-    value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    value_label.setStyleSheet('font-size: 28px; font-weight: bold; color: #2c3e50;')
-    layout.addWidget(value_label)
-    return box, value_label
+def _create_modern_kpi_card(title, accent, tint, tag_text, subtitle):
+    """现代 SaaS 风 KPI 卡片：白底圆角 + 左上主题色胶囊条 + 胶囊标签 + 大数字 + 底部说明"""
+    from PyQt6.QtWidgets import QFrame, QSizePolicy
+
+    card = QFrame()
+    card.setObjectName('kpiCard')
+    card.setMinimumHeight(106)
+    card.setMaximumHeight(118)
+    card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    card.setStyleSheet(
+        'QFrame#kpiCard { background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; }'
+        'QFrame#kpiCard QLabel { border: none; background: transparent; }'
+    )
+    lay = QVBoxLayout(card)
+    lay.setContentsMargins(14, 11, 14, 10)
+    lay.setSpacing(4)
+
+    accent_bar = QFrame(card)
+    accent_bar.setFixedSize(30, 4)
+    accent_bar.setStyleSheet(f'background-color: {accent}; border: none; border-radius: 2px;')
+    lay.addWidget(accent_bar)
+
+    top_row = QHBoxLayout()
+    top_row.setSpacing(6)
+    title_lbl = QLabel(title)
+    title_lbl.setStyleSheet('font-family: "Microsoft YaHei UI"; font-size: 12.5px; font-weight: 600; color: #64748b;')
+    tag_lbl = QLabel(tag_text)
+    tag_lbl.setStyleSheet(
+        f'font-family: "Microsoft YaHei UI"; font-size: 10px; font-weight: 600; color: {accent}; '
+        f'background-color: {tint}; border-radius: 8px; padding: 1px 7px;'
+    )
+    top_row.addWidget(title_lbl)
+    top_row.addStretch(1)
+    top_row.addWidget(tag_lbl)
+    lay.addLayout(top_row)
+
+    val_label = QLabel('0')
+    val_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    val_label.setStyleSheet('font-family: "Microsoft YaHei UI"; font-size: 29px; font-weight: bold; color: #0f172a;')
+    lay.addWidget(val_label)
+
+    sub_lbl = QLabel(subtitle)
+    sub_lbl.setStyleSheet('font-family: "Microsoft YaHei UI"; font-size: 10.5px; color: #94a3b8;')
+    lay.addWidget(sub_lbl)
+    return card, val_label
 
 
 class StatsPage(QWidget):
+    """停车场运营概览页：KPI 数字滚动增长 + 近 7 日柱状图错峰生长/折线渐显 + 卡片悬停浮起"""
+
+    KPI_SPEC = [
+        ('in_park', '当前在场车辆', '#2563eb', '#eff6ff', '实时', '场内未出场车辆（去重）', 0),
+        ('remaining_spaces', '剩余车位', '#10b981', '#ecfdf5', '可分配', '物理空闲 · 不含预留故障', 0),
+        ('today_entry', '今日进场车次', '#0ea5e9', '#f0f9ff', '累计', '自今日 00:00 累计入场', 0),
+        ('today_exit', '今日出场车次', '#22c55e', '#f0fdf4', '累计', '自今日 00:00 累计出场', 0),
+        ('today_income', '今日实收(元)', '#f59e0b', '#fffbeb', '金额', '按停车计费规则实时汇总', 2),
+    ]
+
     def __init__(self, db, settings_mgr, parent=None):
         super().__init__(parent)
+        from ui_animations import ChartGrowthAnimator, attach_hover_lift, animate_number
+        self._animate_number = animate_number
+        self.attach_hover_lift = attach_hover_lift
+
         self.db = db
         self.settings_mgr = settings_mgr
+        self._last_sig = None
+        self._last_play_mode = None
+        self._last_play_ts = 0.0
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 12, 16, 12)
         root.setSpacing(10)
 
+        header_row = QHBoxLayout()
         header = QLabel('停车场运营概览')
-        header.setStyleSheet('font-size: 18px; font-weight: bold; color: #2c3e50;')
-        root.addWidget(header)
+        header.setStyleSheet('font-family: "Microsoft YaHei UI"; font-size: 18px; font-weight: bold; color: #0f172a;')
+        tip = QLabel('切页进入自动播放增长动画 · 数据每 5 秒静默同步')
+        tip.setStyleSheet('font-family: "Microsoft YaHei UI"; font-size: 11px; color: #94a3b8;')
+        header_row.addWidget(header)
+        header_row.addStretch(1)
+        header_row.addWidget(tip)
+        root.addLayout(header_row)
 
         cards_layout = QHBoxLayout()
+        cards_layout.setSpacing(12)
         self.card_boxes = {}
         self.card_labels = {}
-        for key, title in [
-            ('in_park', '当前在场车辆'),
-            ('remaining_spaces', '剩余车位'),
-            ('today_entry', '今日进场车次'),
-            ('today_exit', '今日出场车次'),
-            ('today_income', '今日实收(元)'),
-        ]:
-            box, val_lbl = _create_card(title)
+        for key, title, accent, tint, tag_text, subtitle, _dec in self.KPI_SPEC:
+            box, val_lbl = _create_modern_kpi_card(title, accent, tint, tag_text, subtitle)
             self.card_boxes[key] = box
             self.card_labels[key] = val_lbl
+            attach_hover_lift(box, hover_blur=26, hover_dy=7)
             cards_layout.addWidget(box)
         root.addLayout(cards_layout)
 
-        self.card_boxes['remaining_spaces'].setToolTip('剩余车位 = 总车位数 - 当前在场数（在场数按未闭合进场记录的去重车牌统计）')
+        self.card_boxes['remaining_spaces'].setToolTip('剩余车位 = 物理可分配空闲车位数（月租预留及故障车位不计入）')
 
-        self.figure = Figure(figsize=(6, 3.2), dpi=100)
-        self.canvas = FigureCanvas(self.figure)
-        self.canvas.setMinimumHeight(300)
-        root.addWidget(self.canvas, stretch=1)
+        # 图表放在独立白色圆角卡片中
+        chart_card = QFrame(self)
+        chart_card.setObjectName('chartCard')
+        chart_card.setStyleSheet(
+            'QFrame#chartCard { background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; }'
+        )
+        chart_lay = QVBoxLayout(chart_card)
+        chart_lay.setContentsMargins(10, 6, 10, 6)
+
+        self.figure = Figure(figsize=(8, 2.8), dpi=100)
+        self.canvas = _StatsFigureCanvas(self.figure)
+        self.canvas.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.canvas.setMinimumHeight(200)
+        chart_lay.addWidget(self.canvas, stretch=1)
+        root.addWidget(chart_card, stretch=1)
+        self.chart_card = chart_card
+        self._chart_anim = ChartGrowthAnimator(
+            self.figure, self.canvas, title='近 7 日进出车次与费用趋势', parent=self
+        )
 
         bottom_bar = QHBoxLayout()
         self.btn_refresh = QPushButton('刷新数据')
+        self.btn_refresh.setToolTip('重新拉取最新统计数据，并播放从 0 开始的数字滚动与柱状图增长动画')
+        self.btn_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_refresh.setStyleSheet(ACTION_BTN_STYLE)
-        self.btn_refresh.clicked.connect(self.refresh)
+        # lambda 吞掉 clicked(checked) 的 bool 参数，防止被当作 animate_mode
+        self.btn_refresh.clicked.connect(lambda: self.refresh(animate_mode='from_zero'))
+        self.btn_refresh.setFixedHeight(34)
         self.btn_export = QPushButton('导出近30日记录 CSV')
+        self.btn_export.setFixedHeight(34)
+        self.btn_export.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_export.setStyleSheet(ACTION_BTN_STYLE)
         self.btn_export.clicked.connect(self.export_recent_records)
         bottom_bar.addWidget(self.btn_refresh)
@@ -114,13 +200,31 @@ class StatsPage(QWidget):
         self._timer.setInterval(5000)
         self._timer.timeout.connect(self._auto_refresh)
         self._timer.start()
-        self.refresh()
+        self.refresh(animate_mode='from_current')
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        from ui_animations import is_motion_enabled, is_offscreen
+        if is_motion_enabled() and not is_offscreen():
+            QTimer.singleShot(70, self._replay_entrance)
+
+    def _replay_entrance(self):
+        if self.isVisible():
+            self.refresh(animate_mode='from_zero')
 
     def _auto_refresh(self):
         if self.isVisible():
-            self.refresh()
+            self.refresh(animate_mode='auto')
 
-    def refresh(self):
+    def refresh(self, animate_mode='from_current'):
+        """刷新运营统计与图表。
+
+        animate_mode:
+          - 'from_zero'：KPI 从 0 滚动增长、柱子从 0 错峰长高（点开页面 / 点刷新按钮）；
+          - 'from_current'：从当前显示值平滑过渡到最新值（模拟连续进出 / 实时出入场）；
+          - 'auto'：后台静默检查，数据没变完全不重绘，有变化走 from_current。
+        """
+        import time as _time
         settings = self.settings_mgr.settings
         total_spaces = int(settings.get('total_spaces', 1000))
         in_park = self.db.count_in_park()
@@ -135,36 +239,64 @@ class StatsPage(QWidget):
             remaining = max(0, total_spaces - in_park)
         summary = self.db.today_summary()
 
-        animate_label_value(self.card_labels['in_park'], in_park)
-        animate_label_value(self.card_labels['remaining_spaces'], remaining)
-        animate_label_value(self.card_labels['today_entry'], summary['entry_count'])
-        animate_label_value(self.card_labels['today_exit'], summary['exit_count'])
-        animate_label_value(self.card_labels['today_income'], summary['income'], decimals=0)
-
         daily = self.db.daily_stats(7)
         labels = [d['date'][5:] for d in daily]
         entries = [d['entry_count'] for d in daily]
         exits = [d['exit_count'] for d in daily]
-        incomes = [d['income'] for d in daily]
+        incomes = [round(float(d['income']), 2) for d in daily]
 
-        self.figure.clear()
-        ax = self.figure.add_subplot(111)
-        x = list(range(len(labels)))
-        width = 0.35
-        ax.bar([i - width / 2 for i in x], entries, width, label='进场车次', color='#3498db')
-        ax.bar([i + width / 2 for i in x], exits, width, label='出场车次', color='#2ecc71')
-        ax.set_xticks(x)
-        ax.set_xticklabels(labels)
-        ax.set_ylabel('车次')
-        ax.set_title('近 7 日进出车次与费用趋势（虚线为每日收入）')
-        ax.legend(loc='upper left', fontsize=8)
-        ax.grid(axis='y', linestyle='--', alpha=0.3)
+        vals = {
+            'in_park': in_park,
+            'remaining_spaces': remaining,
+            'today_entry': summary['entry_count'],
+            'today_exit': summary['exit_count'],
+            'today_income': summary['income'],
+        }
+        sig = (in_park, remaining, int(summary['entry_count']), int(summary['exit_count']),
+               round(float(summary['income']), 2), tuple(entries), tuple(exits), tuple(incomes))
 
-        ax2 = ax.twinx()
-        ax2.plot(x, incomes, color='#e67e22', linestyle='--', marker='o', label='收入(元)')
-        ax2.set_ylabel('收入(元)')
-        self.figure.tight_layout()
-        self.canvas.draw()
+        if animate_mode == 'auto' and sig == self._last_sig:
+            self._last_sig = sig
+            return  # 数据无变化，绝不重画图表，彻底消除 5 秒一次的画面闪烁
+
+        from ui_animations import is_offscreen, is_motion_enabled
+        if is_offscreen() or not is_motion_enabled():
+            for key, _t, _a, _ti, _tag, _s, dec in self.KPI_SPEC:
+                self._animate_number(self.card_labels[key], vals[key], decimals=dec)
+            self._chart_anim.play(labels, entries, exits, incomes, from_zero=False)
+            self._last_sig = sig
+            return
+
+        if animate_mode == 'auto':
+            animate_mode = 'from_current'
+
+        now = _time.monotonic()
+        if animate_mode == 'from_zero':
+            # 防止 showEvent 与导航按钮槽函数 70ms 内双触发重启动画
+            if self._last_play_mode == 'from_zero' and (now - self._last_play_ts) < 0.35:
+                return
+        self._last_play_mode = animate_mode
+        self._last_play_ts = now
+
+        from_zero = (animate_mode == 'from_zero')
+        if from_zero and not is_offscreen() and is_motion_enabled():
+            try:
+                from ui_animations import stagger_fade_cards
+                stagger_fade_cards(list(self.card_boxes.values()), step_ms=45, duration_ms=320, start_opacity=0.3)
+            except Exception:
+                pass
+        for key, _t, _a, _ti, _tag, _s, dec in self.KPI_SPEC:
+            self._animate_number(
+                self.card_labels[key], vals[key],
+                duration_ms=920 if from_zero else 480,
+                decimals=dec,
+                start_value=0.0 if from_zero else None,
+            )
+        self._chart_anim.play(
+            labels, entries, exits, incomes,
+            from_zero=from_zero, duration_ms=1150 if from_zero else 720,
+        )
+        self._last_sig = sig
 
     def export_recent_records(self):
         cutoff = (datetime.datetime.now() - datetime.timedelta(days=30)).strftime('%Y-%m-%d %H:%M:%S')
@@ -278,9 +410,23 @@ class SettingsPage(QWidget):
         self.db = db
         self.on_demo_cleaned = None
 
-        root = QVBoxLayout(self)
+        from PyQt6.QtWidgets import QScrollArea
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet('QScrollArea { background: transparent; border: none; }')
+        self._scroll_area = scroll
+        body = QWidget(scroll)
+        body.setStyleSheet('background: transparent;')
+        root = QVBoxLayout(body)
         root.setContentsMargins(22, 16, 22, 16)
         root.setSpacing(12)
+        scroll.setWidget(body)
+        outer.addWidget(scroll)
 
         # 顶部标题栏：标题+副标题在左，保存/恢复按钮固定在右上角（无需滚到底部）
         header_row = QHBoxLayout()

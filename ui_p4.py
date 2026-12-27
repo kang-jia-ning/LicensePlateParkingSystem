@@ -69,7 +69,7 @@ class DemoSimController(QObject):
             f"已生成早高峰演示场景：新增 {res['added_records']} 条演示车辆记录。"
             f"当前紧张区域：{res['summary_text'] or '无'}"
         )
-        self._refresh_views()
+        self._refresh_views(stats_mode='from_zero')
         ann = getattr(self.win, 'voice_announcer', None)
         if ann is not None:
             try:
@@ -125,7 +125,7 @@ class DemoSimController(QObject):
             except Exception:
                 pass
             ann.speak(voice)
-        self._refresh_views()
+        self._refresh_views(stats_mode='from_current')
         self.data_changed.emit(msg)
 
     def clear_all(self):
@@ -148,12 +148,12 @@ class DemoSimController(QObject):
         self.state_changed.emit()
         return res
 
-    def _refresh_views(self):
+    def _refresh_views(self, stats_mode='from_current'):
         win = self.win
         # 精准局部刷新，不打断用户在其他页面输入表单或拖动滚动条
         for obj, meth, kw in (
             (getattr(win, 'space_page', None), 'refresh', {'preserve': True}),
-            (getattr(win, 'stats_page', None), 'refresh', {}),
+            (getattr(win, 'stats_page', None), 'refresh', {'animate_mode': stats_mode}),
         ):
             if obj is not None and hasattr(obj, meth):
                 try:
@@ -439,12 +439,12 @@ class _PerfCard(QFrame):
         super().__init__(parent)
         self.setStyleSheet('QFrame { background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; }')
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 5, 10, 5)
-        lay.setSpacing(2)
+        lay.setContentsMargins(10, 3, 10, 3)
+        lay.setSpacing(0)
         t = QLabel(title)
         t.setStyleSheet('color: #64748b; font-size: 11px; border: none; background: transparent;')
         self.val = QLabel('--')
-        self.val.setStyleSheet(f'color: {value_color}; font-size: 15px; font-weight: bold; border: none; background: transparent;')
+        self.val.setStyleSheet(f'color: {value_color}; font-size: 14px; font-weight: bold; border: none; background: transparent;')
         lay.addWidget(t)
         lay.addWidget(self.val)
 
@@ -467,14 +467,15 @@ class RecPagePerfEnhancer(QObject):
         root = QVBoxLayout(rec_page)
         root.setContentsMargins(10, 8, 10, 8)
         root.setSpacing(8)
-        rec_page.groupBox_2.setMinimumHeight(356)
-        rec_page.res_frame.setMinimumHeight(248)
-        rec_page.res_frame.setMaximumHeight(266)
-        root.addWidget(rec_page.groupBox_2, 1)
+        # 高度由 relayout_inner 根据页面真实可用高度确定性分配（总和恒等于可用高，零重叠）
+        root.addWidget(rec_page.groupBox_2, 0)
         root.addWidget(rec_page.res_frame, 0)
 
         self.perf_group = self._build_perf_group(rec_page)
+        self.perf_group.setFixedHeight(134)
         root.addWidget(self.perf_group, 0)
+
+        self._polish_left_and_titles()
 
         # 在左下「车牌识别与处理」组底部添加放大查看按钮
         ag = rec_page.algorithm_selection_group
@@ -506,8 +507,8 @@ class RecPagePerfEnhancer(QObject):
             'background-color: #ffffff; padding: 0 6px; }'
         )
         lay = QVBoxLayout(grp)
-        lay.setContentsMargins(10, 6, 10, 8)
-        lay.setSpacing(6)
+        lay.setContentsMargins(10, 4, 10, 4)
+        lay.setSpacing(4)
 
         row1 = QHBoxLayout()
         row1.setSpacing(8)
@@ -531,6 +532,7 @@ class RecPagePerfEnhancer(QObject):
         for idx, text in enumerate(chip_labels):
             b = QPushButton(text)
             b.setCheckable(True)
+            b.setFixedHeight(28)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setStyleSheet(self._chip_qss(False))
             b.clicked.connect(lambda checked=False, i=idx: self._on_chip_clicked(i))
@@ -573,77 +575,214 @@ class RecPagePerfEnhancer(QObject):
             b.setStyleSheet(self._chip_qss(i == idx))
         self.desc_lbl.setText(MODEL_COMPARISON_INFO[idx][1])
 
+    def _polish_left_and_titles(self):
+        """统一识别页字体与控件尺寸，消除原华文楷体 14pt 大字挤压、emoji 按钮变怪符号等问题。"""
+        from PyQt6.QtGui import QFont
+        p = self.page
+
+        def _font(px, bold=False):
+            f = QFont('Microsoft YaHei UI')
+            f.setPixelSize(px)
+            f.setBold(bold)
+            return f
+
+        p.groupBox_2.setFont(_font(15, True))
+        p.groupBox_2.setStyleSheet(
+            'QGroupBox { background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; '
+            'margin-top: 14px; font-family: "Microsoft YaHei UI"; font-size: 15px; font-weight: bold; color: #1e293b; }'
+            'QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 12px; top: 0px; '
+            'background-color: #ffffff; padding: 0 6px; }'
+        )
+        sub_qss = (
+            'QGroupBox { background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; '
+            'margin-top: 10px; font-family: "Microsoft YaHei UI"; font-size: 12px; font-weight: 600; color: #475569; }'
+            'QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 10px; top: 0px; '
+            'background-color: #f8fafc; padding: 0 4px; }'
+        )
+        for box in (p.groupBox_5, p.groupBox_3, p.groupBox_4):
+            box.setFont(_font(12, True))
+            box.setStyleSheet(sub_qss)
+
+        for lbl in (p.label_3, p.label_2, p.label_4):
+            lbl.setFont(_font(12))
+            lbl.setMinimumWidth(0)
+            lbl.setMaximumWidth(58)
+            lbl.setFixedWidth(58)
+            lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            lbl.setStyleSheet('font-size: 12px; color: #334155; background: transparent; font-weight: normal; border: none;')
+
+        # 原 📹 / 🖼️ emoji 在 Qt6 QSS 下回退成方框怪符号，改为清晰的文字按钮
+        for btn, text, bg, border in (
+            (p.VideoBtn, '选择', '#2563eb', '#1d4ed8'),
+            (p.PicBtn, '浏览', '#d97706', '#b45309'),
+        ):
+            btn.setText(text)
+            btn.setFont(_font(12, True))
+            btn.setMinimumSize(50, 28)
+            btn.setMaximumSize(54, 32)
+            btn.setStyleSheet(
+                f'QPushButton {{ background-color: {bg}; border: none; border-radius: 6px; color: #ffffff; font-size: 12px; font-weight: 600; padding: 0px; }}'
+                f'QPushButton:hover {{ background-color: {border}; }}'
+            )
+        for btn, bg, hover in ((p.cameraOpenBtn, '#2563eb', '#1d4ed8'), (p.cameraCloseBtn, '#f1f5f9', '#e2e8f0')):
+            fg = '#ffffff' if bg == '#2563eb' else '#334155'
+            btn.setFont(_font(12, True))
+            btn.setMinimumSize(54, 28)
+            btn.setMaximumSize(60, 32)
+            btn.setStyleSheet(
+                f'QPushButton {{ background-color: {bg}; color: {fg}; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; font-weight: 600; padding: 0 4px; }}'
+                f'QPushButton:hover {{ background-color: {hover}; }}'
+            )
+        for le in (p.VideolineEdit, p.PiclineEdit):
+            le.setFont(_font(12))
+            le.setMinimumSize(0, 28)
+            le.setMaximumSize(16777215, 32)
+            le.setStyleSheet(
+                'QLineEdit { background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0 8px; font-size: 12px; color: #1e293b; }'
+            )
+        for h_lay in (p.horizontalLayout_4, p.horizontalLayout, p.horizontalLayout_5):
+            h_lay.setSpacing(6)
+            h_lay.setContentsMargins(0, 0, 0, 0)
+
+        for box in (p.algorithm_selection_group, p.access_control_group):
+            box.setFont(_font(13, True))
+            box.setStyleSheet(
+                'QGroupBox { background-color: #ffffff; border: 1px solid #dbeafe; border-radius: 9px; '
+                'margin-top: 10px; font-family: "Microsoft YaHei UI"; font-size: 13px; font-weight: bold; color: #1e3a8a; }'
+                'QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 10px; top: 0px; '
+                'background-color: #ffffff; padding: 0 4px; }'
+            )
+        for lbl in (p.algorithm_label, p.correction_title_label):
+            lbl.setFont(_font(12))
+            lbl.setStyleSheet('font-size: 12px; color: #334155; background: transparent; border: none; font-weight: normal;')
+        from PyQt6.QtGui import QIcon
+        for btn in (p.VideoBtn, p.PicBtn, p.cameraOpenBtn, p.cameraCloseBtn):
+            btn.setIcon(QIcon())
+        for wrap in (p.layoutWidget_7, p.layoutWidget_6, p.layoutWidget_8, p.layoutWidget1,
+                     p.algorithm_widget, p.processing_widget):
+            wrap.setStyleSheet('background: transparent;')
+
+        # 直接监听子容器自身的 Resize：确保拿到布局分配后的真实高度再排子控件，杜绝时序差越界
+        p.groupBox_2.installEventFilter(self)
+        p.res_frame.installEventFilter(self)
+
     # ---------------- 响应式内部重排 ----------------
 
     def eventFilter(self, obj, event):
-        if obj is self.page and event.type() == QEvent.Type.Resize:
-            self.relayout_inner()
+        if event.type() == QEvent.Type.Resize:
+            if obj is self.page:
+                self.relayout_inner()
+            elif obj is self.page.groupBox_2:
+                self._layout_top_box(self.page.groupBox_2.width(), self.page.groupBox_2.height())
+            elif obj is self.page.res_frame:
+                self._layout_mid_boxes(self.page.res_frame.width(), self.page.res_frame.height())
         return super().eventFilter(obj, event)
 
     def relayout_inner(self):
         p = self.page
-        # 顶部 groupBox_2：左侧固定宽 326，右侧 show_label 自适应拉伸填满
-        gb = p.groupBox_2
-        gw, gh = gb.width(), gb.height()
-        p.groupBox_5.setGeometry(16, 36, 324, 84)
-        p.groupBox_3.setGeometry(16, 126, 324, 84)
-        p.groupBox_4.setGeometry(16, 216, 324, 84)
-        p.layoutWidget1.setGeometry(16, 308, 324, 34)
-        sw = max(240, gw - 368)
-        sh = max(250, gh - 50)
-        p.show_label.setGeometry(352, 36, sw, sh)
+        # 确定性高度分配：总高恒等于可用高（page_h - margins 16 - spacing 16），
+        # 不依赖 Qt stretch/sizeHint 自动计算，彻底杜绝 minimumHeight 弹回造成的重叠。
+        page_h = max(380, p.height())
+        avail = page_h - 32
+        perf_h = 134 if avail >= 540 else max(110, int(avail * 0.22))
+        self.perf_group.setFixedHeight(perf_h)
+        rest = avail - perf_h
+        if rest >= 420:
+            gb_h = min(360, int(rest * 0.56))
+            rf_h = rest - gb_h
+        else:
+            gb_h = max(200, int(rest * 0.58))
+            rf_h = max(140, rest - gb_h)
+            if gb_h + rf_h > rest:
+                gb_h = rest - rf_h
+        gb_final = max(180, gb_h)
+        rf_final = max(120, rf_h)
+        p.groupBox_2.setFixedHeight(gb_final)
+        p.res_frame.setFixedHeight(rf_final)
+        self._layout_top_box(p.groupBox_2.width(), gb_final)
+        self._layout_mid_boxes(p.res_frame.width(), rf_final)
 
-        # 中部 res_frame：左右两个 groupbox 均分宽度并各自内部自适应
-        rf = p.res_frame
-        avail_w = max(536, rf.width())
-        half = max(240, (avail_w - 46) // 2)
-        p.algorithm_selection_group.setGeometry(15, 13, half, 232)
-        p.access_control_group.setGeometry(31 + half, 13, half, 232)
+    def _layout_top_box(self, gw, gh):
+        p = self.page
+        left_w = min(322, max(240, gw // 3))
+        top = 32
+        entry_h = 26
+        entry_y = max(top + 166, gh - entry_h - 8)
+        entry_y = min(entry_y, gh - entry_h - 5)
+        avail_bottom = entry_y - 6
+        gap_v = 5 if gh >= 290 else 3
+        bh = max(50, min(86, (avail_bottom - top - 2 * gap_v) // 3))
+        for i, box in enumerate((p.groupBox_5, p.groupBox_3, p.groupBox_4)):
+            y = top + i * (bh + gap_v)
+            box.setGeometry(14, y, left_w, bh)
+        row_h = min(28, bh - 22)
+        for wrap in (p.layoutWidget_7, p.layoutWidget_6, p.layoutWidget_8):
+            wrap.setGeometry(8, max(19, bh - row_h - 4), left_w - 16, row_h)
+        p.layoutWidget1.setGeometry(16, entry_y, left_w, entry_h)
+        sw = max(120, gw - left_w - 44)
+        sh = max(100, gh - 32 - 14)
+        p.show_label.setGeometry(left_w + 30, 32, sw, sh)
+
+    def _layout_mid_boxes(self, rf_w, rf_h):
+        p = self.page
+        half = max(140, (rf_w - 36) // 2)
+        card_h = max(170, rf_h - 14)
+        p.algorithm_selection_group.setGeometry(12, 8, half, card_h)
+        p.access_control_group.setGeometry(24 + half, 8, half, card_h)
 
         # 左组内部
-        inner_w = max(240, half - 24)
-        p.algorithm_widget.setGeometry(12, 28, inner_w, 38)
-        p.algorithm_label.setGeometry(0, 6, 72, 26)
-        p.algorithm_combobox.setGeometry(76, 3, max(120, inner_w - 78), 32)
+        inner_w = max(180, half - 20)
+        p.algorithm_widget.setGeometry(10, 26, inner_w, 32)
+        p.algorithm_label.setGeometry(0, 4, 66, 24)
+        p.algorithm_combobox.setGeometry(70, 2, max(100, inner_w - 72), 28)
+        p.algorithm_combobox.setMinimumWidth(0)
 
-        p.processing_widget.setGeometry(12, 70, inner_w, 104)
-        p.correction_title_label.setGeometry(0, 0, 110, 22)
-        p.comparison_label.setGeometry(0, 24, inner_w, 76)
-        self.btn_zoom.setGeometry(12, 182, inner_w, 34)
+        proc_top = 62
+        proc_h = max(48, card_h - proc_top - 52)
+        p.processing_widget.setGeometry(10, proc_top, inner_w, proc_h)
+        p.correction_title_label.setGeometry(0, 0, 120, 20)
+        cmp_h = max(24, proc_h - 22)
+        p.comparison_label.setGeometry(0, 22, inner_w, cmp_h)
+        self.btn_zoom.setGeometry(10, card_h - 42, inner_w, 30)
 
-        # 右组内部（重排所有标签与闸机按钮，确保 Fluent polish 后的 88px 最小宽也不会重叠）
-        ac = p.access_control_group
-        rw = max(240, half - 24)
-        p.vehicle_type_label.setGeometry(12, 26, rw, 22)
-        p.access_status_label.setGeometry(12, 50, rw, 24)
-        p.access_status_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        p.entry_time_display.setGeometry(12, 78, rw, 22)
-        p.remaining_days_label.setGeometry(12, 102, rw, 22)
-        w1 = int(rw * 0.32)
-        w2 = int(rw * 0.35)
-        p.vehicle_color_label.setGeometry(12, 126, w1, 22)
-        p.parking_duration_label.setGeometry(16 + w1, 126, w2, 22)
-        p.parking_fee_label.setGeometry(20 + w1 + w2, 126, max(60, rw - w1 - w2 - 12), 22)
+        # 右组内部（4 行状态 + 1 行三色/时长/费用 + 3 按钮 + 底部状态栏，垂直方向按 card_h 自适应）
+        rw = inner_w
+        for i, lbl in enumerate((p.vehicle_type_label, p.access_status_label, p.entry_time_display, p.remaining_days_label)):
+            lbl.setGeometry(10, 22 + i * 19, rw, 18)
+            lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        w1 = max(50, int(rw * 0.32))
+        w2 = max(50, int(rw * 0.34))
+        w3 = max(50, rw - w1 - w2 - 8)
+        y_mid = 22 + 4 * 19 + 2
+        p.vehicle_color_label.setGeometry(10, y_mid, w1, 18)
+        p.parking_duration_label.setGeometry(14 + w1, y_mid, w2, 18)
+        p.parking_fee_label.setGeometry(18 + w1 + w2, y_mid, w3, 18)
 
-        bw = min(110, (rw - 24) // 3)
-        gap = max(6, (rw - 3 * bw) // 4)
+        bw = min(108, max(40, (rw - 16) // 3))
+        gap = max(4, (rw - 3 * bw) // 4)
+        btn_y = max(y_mid + 20, card_h - 66)
         for i, btn in enumerate((p.open_gate_btn, p.close_gate_btn, p.stop_gate_btn)):
             btn.setMinimumWidth(0)
             btn.setMaximumWidth(16777215)
-            btn.setFixedHeight(30)
+            btn.setFixedHeight(26)
             btn.setFixedWidth(bw)
-            btn.setGeometry(gap + i * (bw + gap), 156, bw, 30)
-        p.gate_status_label.setGeometry(12, 192, rw, 24)
+            btn.setGeometry(10 + gap + i * (bw + gap), btn_y, bw, 26)
+        gate_y = min(card_h - 28, btn_y + 29)
+        p.gate_status_label.setGeometry(10, gate_y, rw, 20)
         p.gate_status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         p.gate_status_label.setStyleSheet('color: #475569; font-size: 11px; background: transparent; border: none;')
 
         # 统一识别页标签字体为微软雅黑（替代原华文楷体在部分机器上的挤压问题）
-        for lbl in (p.vehicle_type_label, p.access_status_label, p.entry_time_display, p.remaining_days_label,
-                    p.vehicle_color_label, p.parking_duration_label, p.parking_fee_label):
-            f = lbl.font()
-            f.setFamily('Microsoft YaHei UI')
-            f.setPointSize(10)
-            lbl.setFont(f)
+        for rb in (p.entry_radioButton, p.out_radioButton):
+            rb.setFont(self._small_font())
+            rb.setStyleSheet('font-family: "Microsoft YaHei UI"; font-size: 12px; color: #334155; background: transparent;')
+
+    @staticmethod
+    def _small_font():
+        from PyQt6.QtGui import QFont
+        f = QFont('Microsoft YaHei UI')
+        f.setPixelSize(12)
+        return f
 
     # ---------------- 识别结果更新性能指标 ----------------
 
@@ -665,10 +804,37 @@ class RecPagePerfEnhancer(QObject):
             'HyperLPR': 'HyperLPR', 'Chinese LPR Transformer': 'Transformer',
         }.get(perf.get('algorithm', ''), perf.get('algorithm', ''))
 
-        self.card_det.val.setText(f'{det_conf:.3f}' if isinstance(det_conf, (int, float)) and det_conf > 0 else '--')
-        self.card_rec.val.setText(f'{rec_conf:.3f}' if isinstance(rec_conf, (int, float)) and rec_conf > 0 else '--')
-        self.card_ms.val.setText(f'{infer_ms:.0f} ms ({device})' if isinstance(infer_ms, (int, float)) else '-- ms')
+        import time as _time
+        now = _time.monotonic()
+        # 视频/摄像头连续帧（间隔 <0.45s）直接刷新数值防闪烁；单张图片识别时播放从 0 滚动与错峰点亮
+        high_freq = (now - getattr(self, '_last_perf_ui_ts', 0.0)) < 0.45
+        self._last_perf_ui_ts = now
+        dur = 680
+        start_v = None if high_freq else 0.0
+
+        from ui_animations import animate_number, stagger_fade_cards
+        if isinstance(det_conf, (int, float)) and det_conf > 0:
+            animate_number(self.card_det.val, det_conf, duration_ms=dur, decimals=3,
+                           thousands=False, start_value=start_v)
+        else:
+            self.card_det.val.setText('--')
+
+        if isinstance(rec_conf, (int, float)) and rec_conf > 0:
+            animate_number(self.card_rec.val, rec_conf, duration_ms=dur, decimals=3,
+                           thousands=False, start_value=start_v)
+        else:
+            self.card_rec.val.setText('--')
+
+        if isinstance(infer_ms, (int, float)):
+            animate_number(self.card_ms.val, infer_ms, duration_ms=dur, decimals=0,
+                           thousands=False, start_value=start_v, suffix=f' ms ({device})')
+        else:
+            self.card_ms.val.setText('-- ms')
+
         self.card_dev.val.setText(f'{device} · {alg_short or "模型"}')
+        if not high_freq:
+            stagger_fade_cards([self.card_det, self.card_rec, self.card_ms, self.card_dev],
+                               step_ms=65, duration_ms=270, start_opacity=0.35)
 
         # 同步刷新矫正对比缩略图（保持宽高比）
         comp = payload.get('comparison')
