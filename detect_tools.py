@@ -214,6 +214,10 @@ def info_entry_detect(img):
         # hyperlpr3 返回 [plate_code, rec_confidence, plate_type, [x1, y1, x2, y2]]
         res = res_all[0][0]
         boxes = [int(round(v)) for v in res_all[0][3][:4]]
+        try:
+            LAST_PERF_STATS['rec_conf'] = float(res_all[0][1])
+        except Exception:
+            pass
         image = drawRectBox(img, boxes, res)
         return image, res, boxes
 
@@ -221,6 +225,8 @@ def info_entry_detect(img):
 plate_detector = None
 transformer_detector = None
 obb_detector = None
+# 最近一次推理的性能指标（置信度 / 运行设备），供识别页深度学习性能面板读取
+LAST_PERF_STATS = {}
 _hyperlpr_catcher = None
 _model_init_lock = threading.Lock()
 inference_lock = threading.RLock()
@@ -630,10 +636,22 @@ def info_entry_detect_obb(img):
     results = detector.predict(processed_img)
     processed_results = detector.postprocess(results)
 
+    try:
+        dev_str = str(getattr(detector, 'device', 'cpu'))
+        LAST_PERF_STATS['device'] = 'GPU' if 'cuda' in dev_str.lower() else 'CPU'
+    except Exception:
+        LAST_PERF_STATS['device'] = 'CPU'
+
     if not processed_results:
         return img, None, None, None, None, None, None, None
 
     for result in processed_results:
+        try:
+            LAST_PERF_STATS['det_conf'] = round(float(result.get('score') or 0.0), 4)
+            if result.get('plate_conf') is not None:
+                LAST_PERF_STATS['rec_conf'] = round(float(result.get('plate_conf') or 0.0), 4)
+        except Exception:
+            pass
         if not result.get('plate_number'):
             continue
         plate_number = result['plate_number']
@@ -664,6 +682,8 @@ def detect_plate_with_algorithm(img, algorithm="YOLO+LPRNet"):
     :return: 统一格式的识别结果
     """
     try:
+        LAST_PERF_STATS.clear()
+        LAST_PERF_STATS['algorithm'] = algorithm
         with inference_lock:
             if algorithm == "YOLO+LPRNet":
                 res = info_entry_detect_yolo_with_color(img)

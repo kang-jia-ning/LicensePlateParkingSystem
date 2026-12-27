@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """后台车牌识别工作线程（Worker + QThread），推理期间不阻塞 UI 主线程"""
 import threading
+import time
 
 from PyQt6.QtCore import QObject, pyqtSignal, Qt
 
@@ -54,6 +55,7 @@ class PlateRecognitionWorker(QObject):
             'source': task['source'],
             'is_entry': task['is_entry'],
             'file_path': task.get('file_path', ''),
+            'perf': {},
         }
         try:
             algorithm = task['algorithm']
@@ -66,7 +68,17 @@ class PlateRecognitionWorker(QObject):
             elif algorithm == 'Chinese LPR Transformer' and tools.transformer_detector is None:
                 self.status.emit('正在加载 Transformer 识别模型...')
 
+            t_start = time.perf_counter()
             result = tools.detect_plate_with_algorithm(task['image'], algorithm)
+            infer_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
+            stats = dict(getattr(tools, 'LAST_PERF_STATS', {}) or {})
+            stats['infer_ms'] = infer_ms
+            stats['algorithm'] = algorithm
+            try:
+                stats['device'] = stats.get('device') or ('GPU' if __import__('torch').cuda.is_available() else 'CPU')
+            except Exception:
+                stats['device'] = stats.get('device') or 'CPU'
+            payload['perf'] = stats
             values = list(result)
             payload['drawn_image'] = values[0] if len(values) > 0 and values[0] is not None else task['image']
             payload['plate'] = values[1] if len(values) > 1 else None

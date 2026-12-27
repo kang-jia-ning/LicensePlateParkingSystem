@@ -1411,6 +1411,28 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             print('Fluent polish skipped:', _polish_err)
         self.statusBar().showMessage('提示：Ctrl+K 快速搜索页面/车牌/车位；支持将车辆图片直接拖入录入页或识别页', 10000)
 
+        # P4 演示护航模拟器 + 识别页深度学习性能面板（放在 Fluent polish 之后以免样式被覆盖）
+        self.demo_sim_ctrl = None
+        self._rec_perf_enhancer = None
+        try:
+            from ui_p4 import DemoSimController, DemoSimBar, RecPagePerfEnhancer
+            self.demo_sim_ctrl = DemoSimController(self)
+            sp_root = self.space_page.layout()
+            if sp_root is not None:
+                self.space_demo_bar = DemoSimBar(self.demo_sim_ctrl, self.space_page)
+                sp_root.insertWidget(1, self.space_demo_bar)
+            st_root = self.stats_page.layout()
+            if st_root is not None:
+                self.stats_demo_bar = DemoSimBar(self.demo_sim_ctrl, self.stats_page)
+                st_root.insertWidget(2, self.stats_demo_bar)
+            self.demo_sim_ctrl.data_changed.connect(self._on_demo_sim_message)
+            self._rec_perf_enhancer = RecPagePerfEnhancer(self.recognition_page, self)
+            self.recognition_page.algorithm_combobox.currentIndexChanged.connect(
+                lambda _idx: QTimer.singleShot(0, self._rec_perf_enhancer.relayout_inner)
+            )
+        except Exception as _p4_err:
+            print('P4 enhancements skipped:', _p4_err)
+
         # P3 停车小助手（悬浮球 + 本地问答 + 语音 + 2D 路线导览）
         try:
             from assistant.widget import AssistantWidget
@@ -1418,6 +1440,13 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         except Exception as _asst_err:
             self.assistant_widget = None
             print('Assistant widget skipped:', _asst_err)
+
+    def _on_demo_sim_message(self, msg):
+        try:
+            show_toast(self, msg, level='info', title='演示护航', duration_ms=3500)
+        except Exception:
+            pass
+        self.statusBar().showMessage(msg, 8000)
 
     def open_command_palette(self, initial_query=''):
         dlg = CommandPalette(self)
@@ -2557,6 +2586,11 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             # source == 'image' 识别页单图结果
             if self._entry_img_file_path:
                 self.recognition_page.PiclineEdit.setText(self._entry_img_file_path)
+            if getattr(self, '_rec_perf_enhancer', None) is not None:
+                try:
+                    self._rec_perf_enhancer.update_from_payload(payload, plate)
+                except Exception:
+                    pass
             if not plate:
                 show_toast(self, '未识别到车牌，请重新选择图片！', level='warning', title='未识别到车牌')
                 return
@@ -2575,6 +2609,11 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                 self.display_plate_correction_immediate(
                     boxes, self.corrected_plate, plate, color, self.original_plate, self.comparison_image
                 )
+                if getattr(self, '_rec_perf_enhancer', None) is not None:
+                    try:
+                        self._rec_perf_enhancer.update_from_payload(payload, plate)
+                    except Exception:
+                        pass
                 is_entry = self.recognition_page.entry_radioButton.isChecked()
                 now_ts = time.time()
                 cooldown = float(self.settings_mgr.settings.get('recognition_cooldown_seconds', 10))
@@ -2603,6 +2642,11 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
     def closeEvent(self, event):
         """关闭窗口时释放摄像头、后台推理线程、语音线程与 UDP 监听"""
+        try:
+            if getattr(self, 'demo_sim_ctrl', None) is not None:
+                self.demo_sim_ctrl.cleanup()
+        except Exception:
+            pass
         try:
             self.video_stop()
         except Exception:
