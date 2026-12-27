@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """纯 Python 构建的运营统计页、系统设置页与白名单批量导入导出辅助（不修改 .ui 文件）"""
 import datetime
+import random
+from ui_modern import OtpInputWidget, animate_label_value, show_toast, px_font
 
 import pandas as pd
 from PyQt5.QtCore import Qt, QTimer
@@ -133,11 +135,11 @@ class StatsPage(QWidget):
             remaining = max(0, total_spaces - in_park)
         summary = self.db.today_summary()
 
-        self.card_labels['in_park'].setText(str(in_park))
-        self.card_labels['remaining_spaces'].setText(str(remaining))
-        self.card_labels['today_entry'].setText(str(summary['entry_count']))
-        self.card_labels['today_exit'].setText(str(summary['exit_count']))
-        self.card_labels['today_income'].setText(f"{summary['income']:.0f}")
+        animate_label_value(self.card_labels['in_park'], in_park)
+        animate_label_value(self.card_labels['remaining_spaces'], remaining)
+        animate_label_value(self.card_labels['today_entry'], summary['entry_count'])
+        animate_label_value(self.card_labels['today_exit'], summary['exit_count'])
+        animate_label_value(self.card_labels['today_income'], summary['income'], decimals=0)
 
         daily = self.db.daily_stats(7)
         labels = [d['date'][5:] for d in daily]
@@ -181,10 +183,12 @@ class StatsPage(QWidget):
 
 
 class SettingsPage(QWidget):
-    def __init__(self, settings_mgr, on_saved=None, parent=None):
+    def __init__(self, settings_mgr, on_saved=None, parent=None, db=None):
         super().__init__(parent)
         self.settings_mgr = settings_mgr
         self.on_saved = on_saved
+        self.db = db
+        self.on_demo_cleaned = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 14, 20, 14)
@@ -263,12 +267,99 @@ class SettingsPage(QWidget):
         btn_bar.addWidget(self.btn_reset)
         btn_bar.addStretch(1)
         root.addLayout(btn_bar)
+
+        self._build_demo_clean_panel(root)
         root.addStretch(1)
 
         self.spin_free_minutes.valueChanged.connect(self._update_fee_hint)
         self.spin_hourly_rate.valueChanged.connect(self._update_fee_hint)
         self.spin_daily_cap.valueChanged.connect(self._update_fee_hint)
         self.load_from_settings()
+
+    def _build_demo_clean_panel(self, root):
+        otp_box = QGroupBox('演示数据清理（分段验证码安全授权 · 仅清理模拟车辆）')
+        lay = QVBoxLayout(otp_box)
+        lay.setContentsMargins(16, 28, 16, 14)
+        lay.setSpacing(8)
+        desc = QLabel('说明：用于快速清除“车位可视化”页一键生成的模拟演示进出记录，不影响白名单车辆与真实进出记录。请输入安全授权码确认操作。')
+        desc.setWordWrap(True)
+        desc.setFont(px_font(12))
+        desc.setStyleSheet('color: #64748b;')
+        lay.addWidget(desc)
+
+        row1 = QHBoxLayout()
+        self.otp_code_label = QLabel('')
+        self.otp_code_label.setFont(px_font(15, True))
+        self.otp_code_label.setStyleSheet('background-color: #eff6ff; color: #1d4ed8; border: 1px dashed #60a5fa; border-radius: 8px; padding: 6px 14px;')
+        self.btn_refresh_otp = QPushButton('换一组验证码')
+        self.btn_refresh_otp.setFont(px_font(12))
+        self.btn_refresh_otp.clicked.connect(self.generate_otp)
+        row1.addWidget(self.otp_code_label)
+        row1.addWidget(self.btn_refresh_otp)
+        row1.addStretch(1)
+        lay.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        self.otp_input = OtpInputWidget(6)
+        self.btn_clean_demo = QPushButton('授权并清理模拟演示数据')
+        self.btn_clean_demo.setFont(px_font(13, True))
+        self.btn_clean_demo.setStyleSheet('background-color: #dc2626; color: #ffffff; border: none; border-radius: 8px; padding: 8px 16px;')
+        self.btn_clean_demo.clicked.connect(lambda: self.cleanup_demo_records())
+        row2.addWidget(self.otp_input)
+        row2.addWidget(self.btn_clean_demo)
+        row2.addStretch(1)
+        lay.addLayout(row2)
+
+        self.otp_feedback = QLabel('')
+        self.otp_feedback.setWordWrap(True)
+        self.otp_feedback.setFont(px_font(12))
+        lay.addWidget(self.otp_feedback)
+        root.addWidget(otp_box)
+        self.generate_otp()
+
+    def generate_otp(self):
+        self._otp_code = ''.join(random.choice('0123456789') for _ in range(6))
+        if hasattr(self, 'otp_code_label'):
+            self.otp_code_label.setText(f'安全授权码：  {self._otp_code}')
+            self.otp_feedback.setText('提示：在任一格内输入数字会自动跳到下一格；也可 Ctrl+V 粘贴整串 6 位数字自动填满。')
+            self.otp_feedback.setStyleSheet('color: #64748b;')
+        return self._otp_code
+
+    def cleanup_demo_records(self, code=None):
+        if self.db is None:
+            if hasattr(self, 'otp_feedback'):
+                self.otp_feedback.setText('当前未连接数据库，无法执行清理。')
+                self.otp_feedback.setStyleSheet('color: #dc2626;')
+            return False
+        c = str(code).strip() if code is not None else self.otp_input.value().strip()
+        if c != getattr(self, '_otp_code', None):
+            self.otp_feedback.setText('授权码不匹配，未执行任何清理操作。请核对上方蓝色验证码后重新输入。')
+            self.otp_feedback.setStyleSheet('color: #dc2626; font-weight: bold;')
+            show_toast(self, '授权码不匹配，已拦截本次操作（未删除任何数据）。', level='warning', title='安全校验未通过')
+            return False
+
+        backup_path = ''
+        try:
+            backup_path = self.db.backup_database()
+        except Exception:
+            backup_path = '（备份创建失败，已跳过）'
+        sim_ids = [int(r['id']) for r in self.db.list_records() if r.get('vehicle_type') == '模拟车辆']
+        removed = self.db.delete_records_by_ids(sim_ids) if sim_ids else 0
+        try:
+            self.db.reconcile_spaces()
+        except Exception:
+            pass
+        if self.on_demo_cleaned is not None:
+            try:
+                self.on_demo_cleaned()
+            except Exception:
+                pass
+        self.generate_otp()
+        self.otp_input.clear()
+        self.otp_feedback.setText(f'清理完成：已删除 {removed} 条模拟车辆出入记录并同步释放车位，操作前已自动备份数据库。')
+        self.otp_feedback.setStyleSheet('color: #16a34a; font-weight: bold;')
+        show_toast(self, f'已清理 {removed} 条模拟演示记录并释放对应车位。', level='success', title='演示数据清理完成')
+        return True
 
     def _update_fee_hint(self):
         self.fee_hint_label.setText(

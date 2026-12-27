@@ -6,7 +6,8 @@ import random
 import re
 
 from PyQt5.QtCore import Qt, QTimer
-from PyQt5.QtGui import QFont
+from PyQt5.QtGui import QFont, QCursor
+from ui_modern import show_toast, animate_label_value, HoverInfoCard
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
     QGroupBox, QComboBox, QLineEdit, QSpinBox, QScrollArea, QFrame,
@@ -284,6 +285,13 @@ class SpaceVisualPage(QWidget):
         self._timer.timeout.connect(self._auto_refresh)
         self._timer.start()
 
+        self._hover_card = None
+        self._hover_target_no = None
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.setInterval(180)
+        self._hover_timer.timeout.connect(self._show_hover_card_now)
+
         self.refresh()
 
     def _build_action_box(self):
@@ -528,6 +536,8 @@ class SpaceVisualPage(QWidget):
                 btn.setFont(_px_font(11))
                 btn.setCursor(Qt.PointingHandCursor)
                 btn.clicked.connect(self._on_space_button_clicked)
+                btn.setToolTip('')
+                btn.installEventFilter(self)
                 self.space_buttons[sp_no] = btn
             grid.addWidget(btn, idx // self.COLS_PER_ROW, idx % self.COLS_PER_ROW)
         card_info['space_nos'] = new_nos
@@ -571,11 +581,11 @@ class SpaceVisualPage(QWidget):
             self.current_floor = zones[0]['floor'] if zones else ''
 
         overall = self.db.get_overall_space_summary()
-        self.card_labels['total'].setText(str(overall['total_capacity']))
-        self.card_labels['free'].setText(str(overall['free_count']))
-        self.card_labels['occupied'].setText(str(overall['occupied_count']))
-        self.card_labels['reserved'].setText(str(overall['reserved_count']))
-        self.card_labels['fault'].setText(str(overall['fault_count']))
+        animate_label_value(self.card_labels['total'], overall['total_capacity'])
+        animate_label_value(self.card_labels['free'], overall['free_count'])
+        animate_label_value(self.card_labels['occupied'], overall['occupied_count'])
+        animate_label_value(self.card_labels['reserved'], overall['reserved_count'])
+        animate_label_value(self.card_labels['fault'], overall['fault_count'])
 
         self._rebuild_floor_buttons_if_needed(zones)
 
@@ -629,7 +639,8 @@ class SpaceVisualPage(QWidget):
                     tip += f'\n车牌号码：{r["plate_number"]}'
                 if entry_text:
                     tip += f'\n入场时间：{entry_text}'
-                btn.setToolTip(tip)
+                btn.setToolTip('')
+                btn.setProperty('hover_tip', tip)
 
         for code, info in list(self.zone_cards.items()):
             if code not in active_zone_codes:
@@ -784,12 +795,89 @@ class SpaceVisualPage(QWidget):
 
     def statusBar_tip(self, text):
         self.guide_label.setText(text)
+        level = 'warning' if any(k in str(text)[:12] for k in ('请输入', '失败', '无法', '没有空闲')) else 'info'
+        show_toast(self, text, level=level, title='车位动态', duration_ms=3000)
         win = self.window()
         if win is not None and hasattr(win, 'statusBar'):
             try:
                 win.statusBar().showMessage(text, 8000)
             except Exception:
                 pass
+
+    def focus_space(self, space_no):
+        """供 Ctrl+K 命令面板定位车位：自动切到所在楼层、清除状态筛选并选中高亮"""
+        sp = self.db.get_space(space_no)
+        if not sp:
+            return False
+        self.current_floor = sp.get('floor') or ''
+        if hasattr(self, 'status_filter_combo') and self.status_filter_combo.currentData() != 'all':
+            idx = self.status_filter_combo.findData('all')
+            if idx >= 0:
+                self.status_filter_combo.setCurrentIndex(idx)
+        self.selected_space_no = space_no
+        self.highlight_space_no = space_no
+        self.refresh(preserve=True)
+        btn = self.space_buttons.get(space_no)
+        if btn is not None:
+            try:
+                self.scroll_area.ensureWidgetVisible(btn, 40, 40)
+            except Exception:
+                pass
+        return True
+
+    def eventFilter(self, obj, event):
+        from PyQt5.QtCore import QEvent
+        sp_no = obj.property('space_no') if hasattr(obj, 'property') else None
+        if sp_no:
+            if event.type() == QEvent.Enter:
+                self._hover_target_no = sp_no
+                self._hover_timer.start()
+            elif event.type() in (QEvent.Leave, QEvent.MouseButtonPress):
+                self._hover_timer.stop()
+                self._hover_target_no = None
+                if self._hover_card is not None:
+                    self._hover_card.hide_card()
+        return super().eventFilter(obj, event)
+
+    def hideEvent(self, event):
+        self._hover_timer.stop()
+        if self._hover_card is not None:
+            self._hover_card.hide_card()
+        super().hideEvent(event)
+
+    def _show_hover_card_now(self):
+        sp_no = self._hover_target_no
+        if not sp_no:
+            return
+        r = self.db.get_space(sp_no)
+        if not r:
+            return
+        st = r.get('status', 'free')
+        st_style = STATUS_STYLE.get(st, STATUS_STYLE['free'])
+        entry_text = ''
+        if r.get('record_id'):
+            recs = self.db.get_records_by_ids([int(r['record_id'])])
+            if recs:
+                entry_text = str(recs[0].get('entry_time') or '')
+        if not entry_text:
+            recs = [x for x in self.db.get_open_record_map().values() if x.get('space_no') == sp_no]
+            if recs:
+                entry_text = str(recs[0].get('entry_time') or '')
+        lines = [
+            f'位置：{r.get("zone_name")}（{r.get("floor")} 层）',
+            f'车牌：{r.get("plate_number") or "—（当前无车辆占用）"}',
+        ]
+        if entry_text:
+            lines.append(f'入场时间：{entry_text}')
+        if st == 'free':
+            lines.append('提示：点击格子选中后可模拟停入')
+        elif st == 'occupied':
+            lines.append('提示：点击格子选中后可驶离结算')
+        elif st == 'fault':
+            lines.append('提示：故障维护中，修复后可恢复空闲')
+        if self._hover_card is None:
+            self._hover_card = HoverInfoCard()
+        self._hover_card.show_card(QCursor.pos(), f'车位  {sp_no}', r.get('status_label') or st_style['label'], st_style['bg'], lines)
 
     def apply_zone_capacity(self, zone_code):
         info = self.zone_cards.get(zone_code)

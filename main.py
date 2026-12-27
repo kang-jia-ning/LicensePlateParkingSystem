@@ -59,8 +59,20 @@ from ui_extensions import (
     StatsPage, SettingsPage, attach_whitelist_buttons, NAV_BTN_STYLE
 )
 from space_visual_page import SpaceVisualPage
+from PyQt5.QtGui import QColor, QKeySequence
+from PyQt5.QtWidgets import QShortcut, QMenu
+import ui_modern
+from ui_modern import show_toast, CommandPalette, FileDropHandler, animate_label_value, px_font
 
 PLATE_COLOR_OPTIONS = ('蓝色', '绿色', '黄色', '白色', '黑色', '未知')
+PLATE_BADGE_COLORS = {
+    '蓝色': ('#dbeafe', '#1e40af'),
+    '绿色': ('#dcfce7', '#15803d'),
+    '黄色': ('#fef9c3', '#a16207'),
+    '白色': ('#f1f5f9', '#475569'),
+    '黑色': ('#1e293b', '#ffffff'),
+    '未知': ('#f1f5f9', '#64748b'),
+}
 REGISTERED_TABLE_HEADERS = [
     '序号', '车辆牌照', '车牌颜色', '车辆照片', '登记日期', '截止日期',
     '固定车位', '业主姓名', '业主电话', '业主住址', '修改时间'
@@ -592,16 +604,8 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         # 移动窗口到居中位置
         self.move(x, y)
         
-        # 针对不同尺寸的显示器进行布局调整
-        ratio = screen.width() / 1920.0  # 假设设计基准是1920宽度
-        if ratio < 0.8 or ratio > 1.5:
-            # 如果分辨率差异较大，调整部分控件的字体大小
-            font = self.ui.label.font()
-            if ratio < 0.8:
-                font.setPointSize(int(font.pointSize() * 0.9))
-            elif ratio > 1.5:
-                font.setPointSize(int(font.pointSize() * 1.1))
-            self.ui.label.setFont(font)
+        # 顶栏标题统一固定像素字体，避免高 DPI 屏 pointSize 二次放大撑爆顶栏
+        self.ui.label.setFont(px_font(20, True))
 
     def signalconnect(self):
         self.info_entry_page.PicBtn.clicked.connect(self.entry_open_img)
@@ -644,6 +648,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             self.data_tabel_info_show(self.database_data)
         elif current_index == 3:
             self.Records_tabel_info_show(self.recognition_rec_csv_data)
+        self._update_top_space_pill()
 
     def _apply_decision(self, decision, source='camera'):
         """统一执行权限决策的界面显示、道闸指令与语音提示（在主线程调用）"""
@@ -836,7 +841,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self.rec_record_page = RecRecordPage()
         self.about_page = AboutPage()
         self.stats_page = StatsPage(self.db, self.settings_mgr)
-        self.settings_page = SettingsPage(self.settings_mgr, on_saved=self._on_settings_saved)
+        self.settings_page = SettingsPage(self.settings_mgr, on_saved=self._on_settings_saved, db=self.db)
         self.space_page = SpaceVisualPage(
             self.db, self.settings_mgr, service=self.service,
             on_data_changed=self._on_space_data_changed
@@ -872,6 +877,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         attach_whitelist_buttons(self.db, self.data_manage_page, on_changed=self._reload_data_caches)
         self._setup_p0_toolbars()
         self._setup_responsive_layout()
+        self._setup_modern_ui_hooks()
 
         # 应用默认算法偏好（默认 3 = YOLO-OBB）
         default_alg_idx = int(self.settings_mgr.settings.get('default_algorithm_index', 3))
@@ -945,6 +951,12 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self.data_manage_page.saveBtn.setToolTip('保存表格内直接编辑的颜色、日期、固定车位、业主信息（双击单元格即可编辑）')
         self._apply_table_column_layout(dm_t, REGISTERED_TABLE_HEADERS, [40, 90, 60, 66, 105, 105, 92, 58, 114, 78, 146])
         self._apply_table_column_layout(rec_t, RECORD_COLUMNS, [52, 108, 68, 158, 158, 92, 104, 108, 78])
+        self._dm_hdr_state = dm_t.horizontalHeader().saveState()
+        self._rec_hdr_state = rec_t.horizontalHeader().saveState()
+        dm_t.setContextMenuPolicy(Qt.CustomContextMenu)
+        rec_t.setContextMenuPolicy(Qt.CustomContextMenu)
+        dm_t.customContextMenuRequested.connect(lambda pos: self._show_table_context_menu(dm_t, pos))
+        rec_t.customContextMenuRequested.connect(lambda pos: self._show_table_context_menu(rec_t, pos))
         self.setObjectName("MainWindow")
 
     def _apply_table_column_layout(self, table, headers, col_widths):
@@ -1020,12 +1032,43 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self.archive_stale_btn.setToolTip('将超过24小时未出场的历史遗留记录补全出场时间归档（操作前自动备份数据库）')
         self.archive_stale_btn.clicked.connect(self.archive_stale_records_ui)
         rec_row2.addWidget(self.archive_stale_btn)
-        rec_tip = QLabel('提示：“在场中”表示未出场，双击改时间后自动重算费用')
-        rec_tip.setStyleSheet('color: #666; font-size: 12px;')
-        rec_tip.setMinimumWidth(0)
-        from PyQt5.QtWidgets import QSizePolicy
-        rec_tip.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        rec_row2.addWidget(rec_tip, 1)
+        rec_row2.addSpacing(6)
+        date_lbl = QLabel('入场日期')
+        date_lbl.setStyleSheet('color: #475569; font-size: 12px; border: none;')
+        rec_row2.addWidget(date_lbl)
+        self.rec_date_start = QDateEdit()
+        self.rec_date_start.setCalendarPopup(True)
+        self.rec_date_start.setDisplayFormat('yyyy-MM-dd')
+        self.rec_date_start.setDate(QDate.currentDate().addMonths(-1))
+        self.rec_date_start.setFont(px_font(12))
+        self.rec_date_start.setFixedHeight(28)
+        rec_row2.addWidget(self.rec_date_start)
+        to_lbl = QLabel('至')
+        to_lbl.setStyleSheet('color: #475569; font-size: 12px; border: none;')
+        rec_row2.addWidget(to_lbl)
+        self.rec_date_end = QDateEdit()
+        self.rec_date_end.setCalendarPopup(True)
+        self.rec_date_end.setDisplayFormat('yyyy-MM-dd')
+        self.rec_date_end.setDate(QDate.currentDate())
+        self.rec_date_end.setFont(px_font(12))
+        self.rec_date_end.setFixedHeight(28)
+        rec_row2.addWidget(self.rec_date_end)
+        self.rec_date_filter_active = False
+        self.btn_rec_date = QPushButton('筛选')
+        self.btn_rec_date.setFixedHeight(28)
+        self.btn_rec_date.setStyleSheet('padding: 2px 10px; font-size: 12px; background-color: #2563eb; color: white; border: none;')
+        self.btn_rec_date.clicked.connect(self.apply_rec_date_filter)
+        rec_row2.addWidget(self.btn_rec_date)
+        self.btn_rec_date_reset = QPushButton('重置')
+        self.btn_rec_date_reset.setFixedHeight(28)
+        self.btn_rec_date.setMinimumWidth(54)
+        self.btn_rec_date_reset.setMinimumWidth(54)
+        self.rec_date_start.setFixedWidth(112)
+        self.rec_date_end.setFixedWidth(112)
+        self.btn_rec_date_reset.setStyleSheet('padding: 2px 10px; font-size: 12px;')
+        self.btn_rec_date_reset.clicked.connect(self.reset_rec_date_filter)
+        rec_row2.addWidget(self.btn_rec_date_reset)
+        rec_row2.addStretch(1)
         rec_page.tableWidget.setGeometry(30, 134, 851, 526)
 
     def _setup_responsive_layout(self):
@@ -1036,22 +1079,60 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         top_lay = cw.layout() or QVBoxLayout(cw)
         top_lay.setContentsMargins(0, 0, 0, 0)
         top_lay.setSpacing(0)
-        self.ui.frame_2.setMinimumHeight(80)
-        self.ui.frame_2.setMaximumHeight(80)
+        self.ui.frame_2.setMinimumHeight(64)
+        self.ui.frame_2.setMaximumHeight(64)
+        self.ui.frame_2.setStyleSheet('#frame_2 { background-color: #0f172a; border: none; border-radius: 0px; }')
+        topbar_lay = QHBoxLayout(self.ui.frame_2)
+        topbar_lay.setContentsMargins(20, 0, 20, 0)
+        topbar_lay.setSpacing(12)
+        self.ui.label.setText('智慧停车场管理系统')
+        self.ui.label.setFont(px_font(20, True))
+        self.ui.label.setStyleSheet('color: #f8fafc; background: transparent; border: none;')
+        self.ui.label.setFixedHeight(32)
+        topbar_lay.addWidget(self.ui.label, 0, Qt.AlignVCenter)
+        sub_lbl = QLabel('YOLO-OBB × LPRNet')
+        sub_lbl.setFont(px_font(11, True))
+        sub_lbl.setFixedHeight(24)
+        sub_lbl.setAlignment(Qt.AlignCenter)
+        sub_lbl.setStyleSheet('color: #93c5fd; background-color: #172554; border: 1px solid #1e40af; border-radius: 12px; padding: 0 10px; font-weight: bold;')
+        topbar_lay.addWidget(sub_lbl, 0, Qt.AlignVCenter)
+        topbar_lay.addSpacing(10)
+        topbar_lay.addStretch(1)
+
+        self.top_space_pill = QLabel('')
+        self.top_space_pill.setFont(px_font(12, True))
+        self.top_space_pill.setFixedHeight(28)
+        self.top_space_pill.setAlignment(Qt.AlignCenter)
+        self.top_space_pill.setStyleSheet('color: #6ee7b7; background-color: rgba(6,78,59,0.65); border: 1px solid rgba(16,185,129,0.35); border-radius: 14px; padding: 0 12px;')
+        topbar_lay.addWidget(self.top_space_pill, 0, Qt.AlignVCenter)
+
+        self.cmdk_btn = QPushButton('🔍  快速搜索 / 指令   Ctrl + K')
+        self.cmdk_btn.setFont(px_font(12))
+        self.cmdk_btn.setFixedHeight(34)
+        self.cmdk_btn.setCursor(Qt.PointingHandCursor)
+        self.cmdk_btn.setStyleSheet(
+            'QPushButton { background-color: #1e293b; color: #cbd5e1; border: 1px solid #334155; border-radius: 8px; padding: 0 12px; font-size: 12px; }'
+            'QPushButton:hover { background-color: #334155; color: #ffffff; border-color: #60a5fa; }'
+        )
+        self.cmdk_btn.clicked.connect(self.open_command_palette)
+        topbar_lay.addWidget(self.cmdk_btn, 0, Qt.AlignVCenter)
+
         top_lay.addWidget(self.ui.frame_2)
         top_lay.addWidget(self.ui.Mainframe, 1)
 
         body_lay = QHBoxLayout(self.ui.Mainframe)
         body_lay.setContentsMargins(0, 0, 0, 0)
         body_lay.setSpacing(0)
-        self.ui.frame.setFixedWidth(264)
+        self.ui.frame.setFixedWidth(244)
+        self.ui.frame.setStyleSheet('#frame { background-color: #0f172a; border: none; }')
         body_lay.addWidget(self.ui.frame)
 
         right_scroll = QScrollArea(self.ui.Mainframe)
         right_scroll.setObjectName('rightWorkScrollArea')
         right_scroll.setWidgetResizable(True)
         right_scroll.setFrameShape(QFrame.NoFrame)
-        right_scroll.setStyleSheet('QScrollArea { background: #ffffff; border: none; }')
+        right_scroll.setStyleSheet('QScrollArea { background: #f1f5f9; border: none; }')
+        self.ui.show_frame.setStyleSheet('background-color: #f1f5f9;')
         self.ui.show_frame.setMinimumSize(900, 680)
         self.ui.show_frame.setMaximumSize(16777215, 16777215)
         right_scroll.setWidget(self.ui.show_frame)
@@ -1059,16 +1140,36 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self.right_scroll = right_scroll
 
         sb_lay = QVBoxLayout(self.ui.frame)
-        sb_lay.setContentsMargins(10, 12, 10, 12)
+        sb_lay.setContentsMargins(12, 10, 12, 12)
         sb_lay.addWidget(self.ui.groupBox, 1)
         gb_lay = QVBoxLayout(self.ui.groupBox)
-        gb_lay.setContentsMargins(10, 28, 10, 10)
-        gb_lay.addWidget(self.ui.layoutWidget)
-        self.ui.verticalLayout.setSpacing(10)
+        gb_lay.setContentsMargins(2, 24, 2, 4)
+        self.ui.groupBox.setTitle('功能导航  MENU')
+        self.ui.groupBox.setStyleSheet(
+            '#groupBox { background: transparent; border: none; }'
+            '#groupBox::title { color: #64748b; font-size: 11px; font-weight: bold; subcontrol-position: top left; left: 10px; top: 4px; }'
+        )
+        gb_lay.addWidget(self.ui.layoutWidget, 1)
+        self.ui.verticalLayout.setSpacing(6)
+        self.ui.verticalLayout.setContentsMargins(0, 0, 0, 0)
         self.ui.verticalLayout.addStretch(1)
         for btn in self.ui.groupBox.findChildren(QPushButton):
             btn.setMinimumWidth(0)
             btn.setMaximumWidth(16777215)
+            btn.setMinimumHeight(46)
+            btn.setMaximumHeight(48)
+            btn.setFont(px_font(15, True))
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setStyleSheet(ui_modern.NAV_ITEM_BASE)
+
+        brand_card = QLabel('智慧停车实训平台\nOBB 旋转框 + LPRNet 深度学习')
+        brand_card.setFont(px_font(11))
+        brand_card.setStyleSheet(
+            'background-color: #1e293b; color: #94a3b8; border: 1px solid #334155; border-radius: 8px; padding: 10px 12px;'
+        )
+        self.ui.verticalLayout.insertWidget(max(0, self.ui.verticalLayout.count() - 1), brand_card)
+        self._current_nav_btn = self.ui.infoEntryBtn
+        self._refresh_nav_styles(self.ui.infoEntryBtn)
 
         for page, row2 in ((self.data_manage_page, self.dm_row2_widget),
                            (self.rec_record_page, self.rec_row2_widget)):
@@ -1077,7 +1178,8 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             p_lay.setSpacing(0)
             p_lay.addWidget(page.groupBox)
             g_lay = QVBoxLayout(page.groupBox)
-            g_lay.setContentsMargins(14, 28, 14, 14)
+            page.groupBox.setFont(px_font(14, True))
+            g_lay.setContentsMargins(14, 32, 14, 14)
             g_lay.setSpacing(10)
             row1 = page.layoutWidget
             row1.setMinimumHeight(38)
@@ -1100,23 +1202,31 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         f2_l.setContentsMargins(10, 10, 10, 10)
         f2_l.setSpacing(12)
 
+        ie.groupBox_2.setFont(px_font(15, True))
         left_g_l = QVBoxLayout(ie.groupBox_2)
-        left_g_l.setContentsMargins(12, 28, 12, 12)
+        left_g_l.setContentsMargins(12, 32, 12, 12)
         left_g_l.setSpacing(10)
         ie.show_label.setMinimumHeight(200)
         ie.show_label.setScaledContents(True)
         left_g_l.addWidget(ie.show_label, 1)
 
+        ie.groupBox_3.setFont(px_font(14, True))
         gb3_l = QHBoxLayout(ie.groupBox_3)
-        gb3_l.setContentsMargins(12, 20, 12, 10)
+        gb3_l.setContentsMargins(12, 32, 12, 12)
         gb3_l.addWidget(ie.layoutWidget2)
-        ie.groupBox_3.setMinimumHeight(76)
+        ie.groupBox_3.setMinimumHeight(96)
+        ie.label_2.setFont(px_font(13))
+        ie.PiclineEdit.setFont(px_font(13))
         left_g_l.addWidget(ie.groupBox_3)
 
+        ie.groupBox_4.setFont(px_font(14, True))
         gb4_l = QHBoxLayout(ie.groupBox_4)
-        gb4_l.setContentsMargins(12, 20, 12, 10)
+        gb4_l.setContentsMargins(12, 32, 12, 12)
         gb4_l.addWidget(ie.layoutWidget3)
-        ie.groupBox_4.setMinimumHeight(80)
+        ie.groupBox_4.setMinimumHeight(96)
+        for _b in (ie.cameraOpenBtn, ie.photoBtn, ie.cameraCloseBtn):
+            _b.setFont(px_font(13, True))
+            _b.setMinimumWidth(84)
         left_g_l.addWidget(ie.groupBox_4)
 
         f2_l.addWidget(ie.groupBox_2, 5)
@@ -1125,7 +1235,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         right_g_l.setContentsMargins(12, 26, 12, 14)
         right_g_l.setSpacing(8)
         ie.label_5.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        ie.label_5.setFont(_QFont('Microsoft YaHei UI', 10))
+        ie.label_5.setFont(px_font(12, True))
         right_g_l.addWidget(ie.label_5)
         ie.img_crop_label.setMinimumHeight(120)
         ie.img_crop_label.setMaximumHeight(190)
@@ -1174,6 +1284,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         right_g_l.addLayout(btn_row)
 
         f2_l.addWidget(ie.groupBox, 4)
+        ie.groupBox.setFont(px_font(15, True))
         ie.groupBox.setMinimumWidth(360)
         if hasattr(ie, 'fixedSpaceEdit'):
             ie.fixedSpaceEdit.setPlaceholderText('选填，如 B1-A-001')
@@ -1236,20 +1347,94 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
         if self.is_camera_open is True:
             self.video_stop()
+        if sender_widget is not None and sender_widget in self._nav_button_list():
+            self._current_nav_btn = sender_widget
+        self._refresh_nav_styles(getattr(self, '_current_nav_btn', None) or sender_widget)
 
-    def btn_click(self):
-        """
-        将激活的按钮颜色变为绿色
-        :return:
-        """
-        sender = self.sender()
-        btns = [self.ui.RecBtn, self.ui.infoEntryBtn, self.ui.dataManageBtn, self.ui.recRecordBtn,
-                self.space_btn, self.stats_btn, self.settings_btn]
-        for btn in btns:
-            if btn == sender:
-                btn.setStyleSheet("background-color: lawngreen")
-            else:
-                btn.setStyleSheet("background-color: lightgray")
+    def _nav_button_list(self):
+        candidates = [getattr(self.ui, n, None) for n in ('RecBtn', 'infoEntryBtn', 'dataManageBtn', 'recRecordBtn')]
+        candidates += [getattr(self, n, None) for n in ('space_btn', 'stats_btn', 'settings_btn')]
+        return [b for b in candidates if b is not None]
+
+    def _refresh_nav_styles(self, active_btn=None):
+        if active_btn is not None and active_btn in self._nav_button_list():
+            self._current_nav_btn = active_btn
+        active = getattr(self, '_current_nav_btn', None)
+        for b in self._nav_button_list():
+            b.setStyleSheet(ui_modern.NAV_ITEM_ACTIVE if b is active else ui_modern.NAV_ITEM_BASE)
+
+    def btn_click(self, active_btn=None):
+        sender = active_btn if isinstance(active_btn, QPushButton) else self.sender()
+        if sender not in self._nav_button_list():
+            sender = getattr(self, '_current_nav_btn', None) or self.ui.infoEntryBtn
+        self._refresh_nav_styles(sender)
+
+    def _update_top_space_pill(self):
+        pill = getattr(self, 'top_space_pill', None)
+        if pill is None:
+            return
+        try:
+            summary = self.db.get_overall_space_summary()
+            pill.setText(f'● 空闲车位 {summary["free_count"]} / {summary["total_capacity"]}')
+        except Exception:
+            pass
+
+    def _setup_modern_ui_hooks(self):
+        self._toast_mgr = ui_modern.ToastManager(self)
+        self._cmd_palette = None
+        sc = QShortcut(QKeySequence('Ctrl+K'), self)
+        sc.activated.connect(self.open_command_palette)
+        self._cmdk_shortcut = sc
+
+        FileDropHandler(
+            self.info_entry_page.show_label, ('.jpg', '.jpeg', '.png', '.bmp'),
+            self.entry_load_image_path
+        )
+        FileDropHandler(
+            self.recognition_page.show_label, ('.jpg', '.jpeg', '.png', '.bmp'),
+            self.rec_load_image_path
+        )
+        self.info_entry_page.show_label.setToolTip('支持点击按钮选择图片，或将图片文件直接拖入此处自动识别')
+        self.recognition_page.show_label.setToolTip('支持点击按钮选择图片，或将图片文件直接拖入此处自动识别')
+
+        self.settings_page.on_demo_cleaned = self._on_space_data_changed
+        self._update_top_space_pill()
+        self.statusBar().showMessage('提示：Ctrl+K 快速搜索页面/车牌/车位；支持将车辆图片直接拖入录入页或识别页', 10000)
+
+    def open_command_palette(self, initial_query=''):
+        dlg = CommandPalette(self)
+        if initial_query:
+            dlg.search_edit.setText(initial_query)
+        if QApplication.instance().platformName() != 'offscreen':
+            dlg.exec_()
+        return dlg
+
+    def _show_table_context_menu(self, table, pos):
+        menu = QMenu(self)
+        act_reset = menu.addAction('恢复默认列宽与列顺序')
+        act_select_all = menu.addAction('全选当前表格行')
+        chosen = menu.exec_(table.viewport().mapToGlobal(pos))
+        if chosen is act_reset:
+            self._reset_table_header_state(table)
+        elif chosen is act_select_all:
+            table.selectAll()
+
+    def _reset_table_header_state(self, table):
+        state = self._dm_hdr_state if table is self.data_manage_page.tableWidget else self._rec_hdr_state
+        table.horizontalHeader().restoreState(state)
+
+    def apply_rec_date_filter(self):
+        d1 = self.rec_date_start.date()
+        d2 = self.rec_date_end.date()
+        if d1 > d2:
+            show_toast(self, '起始日期不能晚于结束日期，请重新选择。', level='warning', title='日期范围有误')
+            return
+        self.rec_date_filter_active = True
+        self.record_search()
+
+    def reset_rec_date_filter(self):
+        self.rec_date_filter_active = False
+        self.show_all_rec_dada()
 
     def Records_tabel_info_show(self, pd_dada):
         """填充出入记录表：第0列显示连续序号（真实记录ID存UserRole），颜色与时间可编辑"""
@@ -1310,6 +1495,14 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                 for col_idx, it in enumerate(items):
                     it.setFont(cell_font)
                     it.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
+                    if col_idx == RC_COLOR:
+                        bg, fg = PLATE_BADGE_COLORS.get(str(plate_color), PLATE_BADGE_COLORS['未知'])
+                        it.setBackground(QColor(bg))
+                        it.setForeground(QColor(fg))
+                    elif col_idx == RC_EXIT:
+                        if is_open:
+                            it.setBackground(QColor('#eff6ff'))
+                            it.setForeground(QColor('#1d4ed8'))
                     table.setItem(row_count, col_idx, it)
         finally:
             table.blockSignals(False)
@@ -1381,6 +1574,10 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                     it.setFont(cell_font)
                     if col_idx != DM_PHOTO or item_pic.text():
                         it.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
+                    if col_idx == DM_COLOR:
+                        bg, fg = PLATE_BADGE_COLORS.get(str(plate_color), PLATE_BADGE_COLORS['未知'])
+                        it.setBackground(QColor(bg))
+                        it.setForeground(QColor(fg))
                     table.setItem(row_count, col_idx, it)
         finally:
             table.blockSignals(False)
@@ -1388,25 +1585,25 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
 
     def entry_open_img(self):
+        file_path, _ = QFileDialog.getOpenFileName(None, '打开图片', './', "Image files (*.jpg *.jpeg *.png *.bmp)")
+        if file_path:
+            self.entry_load_image_path(file_path)
+
+    def entry_load_image_path(self, file_path):
         if self.is_camera_open is True:
             self.video_stop()
-
-        file_path, _ = QFileDialog.getOpenFileName(None, '打开图片', './', "Image files (*.jpg *.jpeg *.png)")
-        if not file_path:
-            return
-
         self.org_path = file_path
         self.cv_img = tools.img_cvread(self.org_path)
         if self.cv_img is None:
-            QMessageBox.about(self, '提示', '无法读取该图片，请换一张试试！')
-            return
+            show_toast(self, '无法读取该图片，请换一张试试！', level='warning', title='图片读取失败')
+            return False
         self.org_photo_img = self.cv_img.copy()
         self._entry_img_file_path = file_path
         self.info_entry_page.PiclineEdit.setText(file_path)
         self.info_entry_page.img_crop_label.clear()
-
-        # 投递到后台线程识别，结果通过 _on_recognition_done 回填
         self.infer_manager.submit(self.cv_img, self.get_selected_algorithm(), source='entry', is_entry=True, file_path=file_path)
+        self.statusBar().showMessage(f'正在识别图片：{os.path.basename(file_path)}', 5000)
+        return True
 
     def set_plate_color_combobox(self, detected_color):
         """
@@ -1660,7 +1857,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self._reload_data_caches()
         self.clear_entry_show_info()
         self.statusBar().showMessage(f'{lisence} {action_text}成功（{plate_color_selected}）', 5000)
-        QMessageBox.about(self, '保存成功', f'{lisence} 车辆信息{action_text}成功！\n颜色：{plate_color_selected}　有效期：{start_date} 至 {end_date}{photo_saved_note}')
+        show_toast(self, f'{lisence} 车辆信息{action_text}成功！颜色：{plate_color_selected}，有效期：{start_date} 至 {end_date}{photo_saved_note}', level='success' if not photo_saved_note else 'warning', title='保存成功', duration_ms=4500)
 
 
     def get_resize_size(self, img):
@@ -2149,19 +2346,19 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
     def rec_open_img(self):
         """选择单张图片识别：投递到后台推理线程，结果在 _on_recognition_done 处理"""
+        file_path, _ = QFileDialog.getOpenFileName(None, '打开图片', './', "Image files (*.jpg *.jpeg *.png *.bmp)")
+        if file_path:
+            self.rec_load_image_path(file_path)
+
+    def rec_load_image_path(self, file_path):
         if self.is_camera_open is True:
             self.video_stop()
-
-        file_path, _ = QFileDialog.getOpenFileName(None, '打开图片', './', "Image files (*.jpg *.jpeg *.png)")
-        if not file_path:
-            return
-
         self.clear_access_control_display()
         self.org_path = file_path
         img = tools.img_cvread(file_path)
         if img is None:
-            QMessageBox.about(self, '提示', '无法读取该图片，请检查文件！')
-            return
+            show_toast(self, '无法读取该图片，请检查文件！', level='warning', title='图片读取失败')
+            return False
         self.cv_img = img
         self.org_photo_img = img.copy()
         self._entry_img_file_path = file_path
@@ -2171,6 +2368,8 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self.is_entry = is_entry
         selected_algorithm = self.get_selected_algorithm()
         self.infer_manager.submit(img, selected_algorithm, source='image', is_entry=is_entry, file_path=file_path)
+        self.statusBar().showMessage(f'正在识别图片：{os.path.basename(file_path)}', 5000)
+        return True
 
 
 
@@ -2332,16 +2531,16 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                 if self._entry_img_file_path:
                     self.info_entry_page.PiclineEdit.setText(self._entry_img_file_path)
                 if plate:
-                    QMessageBox.about(self, '提示', f'车牌号为:{plate}, 已自动填入，请检查是否正确！')
+                    show_toast(self, f'识别到车牌：{plate}，已自动填入，请核对后保存。', level='success', title='识别完成')
                 else:
-                    QMessageBox.about(self, '提示', '未检测到车牌，请手动录入车牌号！')
+                    show_toast(self, '未检测到车牌，请重新选择清晰图片或手动录入车牌号。', level='warning', title='未识别到车牌')
                 return
 
             # source == 'image' 识别页单图结果
             if self._entry_img_file_path:
                 self.recognition_page.PiclineEdit.setText(self._entry_img_file_path)
             if not plate:
-                QMessageBox.about(self, '提示', '未识别到车牌，请重新选择图片！')
+                show_toast(self, '未识别到车牌，请重新选择图片！', level='warning', title='未识别到车牌')
                 return
             if boxes is not None:
                 self.display_plate_correction_immediate(
@@ -2442,13 +2641,18 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
     def record_search(self):
         search_text = self.rec_record_page.lineEdit.text().strip()
-        only_in_park = getattr(self, 'only_in_park_check', None) and self.only_in_park_check.isChecked()
-        if not search_text and not only_in_park:
+        only_in_park = bool(getattr(self, 'only_in_park_check', None) and self.only_in_park_check.isChecked())
+        date_active = bool(getattr(self, 'rec_date_filter_active', False))
+        if not search_text and not only_in_park and not date_active:
             self.show_all_rec_dada()
             return
         rows = self.db.search_records(search_text) if search_text else self.db.list_records()
         if only_in_park:
             rows = [r for r in rows if not r.get('exit_time')]
+        if date_active:
+            d1 = self.rec_date_start.date().toString('yyyy-MM-dd')
+            d2 = self.rec_date_end.date().toString('yyyy-MM-dd')
+            rows = [r for r in rows if r.get('entry_time') and d1 <= str(r.get('entry_time'))[:10] <= d2]
         data = self.db.to_legacy_dataframe(rows, 'records')
         self.Records_tabel_info_show(data)
         self.statusBar().showMessage(f'出入记录查询：显示 {len(rows)} 条', 4000)
@@ -2457,6 +2661,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self.record_search() if (self.rec_record_page.lineEdit.text().strip() or checked) else self.show_all_rec_dada()
 
     def show_all_rec_dada(self):
+        self.rec_date_filter_active = False
         if getattr(self, 'only_in_park_check', None) is not None and self.only_in_park_check.isChecked():
             self.only_in_park_check.blockSignals(True)
             self.only_in_park_check.setChecked(False)
@@ -2483,7 +2688,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self._reload_data_caches()
         self.Records_tabel_info_show(self.recognition_rec_csv_data)
         self.statusBar().showMessage(f'已删除 {len(ids)} 条出入记录', 4000)
-        QMessageBox.about(self, '删除成功', f'已删除 {len(ids)} 条出入记录！')
+        show_toast(self, f'已删除 {len(ids)} 条出入记录，相关车位状态已同步释放。', level='success', title='删除成功')
 
     def save_rec_data_change(self):
         """保存表格内修改的颜色、进出时间、车辆类型；自动重算时长与费用，逐行校验时间合法性"""
@@ -2524,7 +2729,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                 detail += f'\n……另有 {len(errors) - 5} 行错误'
             QMessageBox.warning(self, '部分保存失败', f'成功保存 {saved} 条，{len(errors)} 条未保存：\n\n{detail}')
         else:
-            QMessageBox.about(self, '保存成功', f'已保存全部 {saved} 条记录，修改过时间的记录已自动重算停车时长和费用。')
+            show_toast(self, f'已保存全部 {saved} 条记录，修改过时间的记录已自动重算停车时长和费用。', level='success', title='保存成功')
 
     def export_records_csv(self):
         """将当前出入记录表格中显示的数据导出为 Excel 可直接打开的 UTF-8 CSV"""
@@ -2545,7 +2750,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         except OSError as e:
             QMessageBox.critical(self, '导出失败', f'无法写入文件：{e}')
             return
-        QMessageBox.about(self, '导出成功', f'已导出 {table.rowCount()} 条记录到：\n{path}')
+        show_toast(self, f'已导出 {table.rowCount()} 条记录到：{path}', level='success', title='导出成功', duration_ms=4800)
 
     def archive_stale_records_ui(self):
         """一键归档超过24小时未出场的历史遗留记录，操作前自动备份数据库"""
@@ -2565,11 +2770,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             QMessageBox.critical(self, '操作失败', f'归档失败：{e}')
             return
         self._reload_data_caches()
-        QMessageBox.about(
-            self, '处理完成',
-            f'已归档 {n} 条历史超时未出场记录。\n当前实际在场车辆数：{self.db.count_in_park()} 辆。\n'
-            f'数据库备份位置：\n{backup_path}'
-        )
+        show_toast(self, f'已归档 {n} 条超时未出场记录，当前实际在场 {self.db.count_in_park()} 辆。备份已保存。', level='success', title='处理完成', duration_ms=5200)
 
     def data_search(self):
         search_text = self.data_manage_page.lineEdit.text().strip()
@@ -2624,7 +2825,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self._reload_data_caches()
         self.data_tabel_info_show(self.database_data)
         self.statusBar().showMessage(f'已删除 {len(ids)} 辆登记车辆', 4000)
-        QMessageBox.about(self, '删除成功', f'已删除 {len(ids)} 条车辆登记信息（同步清理 {removed_photos} 张照片文件）。')
+        show_toast(self, f'已删除 {len(ids)} 条车辆登记信息，同步清理 {removed_photos} 张照片文件。', level='success', title='删除成功')
 
     def save_data_change(self):
         """保存表格中编辑的全部字段：车牌颜色、登记/截止日期、业主姓名、电话、住址"""
@@ -2670,7 +2871,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                 detail += f'\n……另有 {len(errors) - 5} 行错误'
             QMessageBox.warning(self, '部分保存失败', f'成功保存 {saved} 行，{len(errors)} 行未保存：\n\n{detail}')
         else:
-            QMessageBox.about(self, '保存成功', f'已将 {saved} 行车辆资料（颜色、日期、固定车位、业主信息）全部保存到数据库。')
+            show_toast(self, f'已将 {saved} 行车辆资料（颜色、日期、固定车位、业主信息）保存到数据库。', level='success', title='保存成功')
 
     def change_data(self):
         """弹出编辑对话框修改当前选中的一辆车辆完整资料"""
@@ -2707,7 +2908,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             return
 
         self._reload_data_caches()
-        QMessageBox.about(self, '保存成功', f'{rec.get("plate_number")} 的资料已更新保存！')
+        show_toast(self, f'{rec.get("plate_number")} 的资料已更新保存！', level='success', title='保存成功')
 
 
 if __name__ == "__main__":
