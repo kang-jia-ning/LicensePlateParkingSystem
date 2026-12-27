@@ -1411,6 +1411,14 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             print('Fluent polish skipped:', _polish_err)
         self.statusBar().showMessage('提示：Ctrl+K 快速搜索页面/车牌/车位；支持将车辆图片直接拖入录入页或识别页', 10000)
 
+        # P3 停车小助手（悬浮球 + 本地问答 + 语音 + 2D 路线导览）
+        try:
+            from assistant.widget import AssistantWidget
+            self.assistant_widget = AssistantWidget(self, db=self.db, settings_mgr=getattr(self, 'settings_mgr', None))
+        except Exception as _asst_err:
+            self.assistant_widget = None
+            print('Assistant widget skipped:', _asst_err)
+
     def open_command_palette(self, initial_query=''):
         dlg = CommandPalette(self)
         if initial_query:
@@ -2604,6 +2612,11 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                 self.infer_manager.stop()
         except Exception as e:
             logger.warning(f"停止推理线程异常: {e}")
+        try:
+            if getattr(self, 'assistant_widget', None) is not None:
+                self.assistant_widget.cleanup()
+        except Exception:
+            pass
         try:
             if getattr(self, 'voice_announcer', None) is not None:
                 self.voice_announcer.stop()

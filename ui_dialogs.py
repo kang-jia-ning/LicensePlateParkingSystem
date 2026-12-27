@@ -153,10 +153,11 @@ def _build_box(parent, title, text, icon, buttons, defaultButton=QMessageBox.Sta
             btn_row.addWidget(b)
     outer.addLayout(btn_row)
 
-    # 按内容精确自适应初始尺寸，同时允许用户任意拉大窗口（最小高度/宽度锁定为完整文字所需尺寸）
-    box.layout().setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
+    # 按内容精确自适应初始尺寸，同时允许用户任意拉大窗口（最小尺寸锁定为完整文字与按钮所需尺寸）
+    box.layout().setSizeConstraint(QLayout.SizeConstraint.SetDefaultConstraint)
     box.adjustSize()
     box.setMaximumSize(16777215, 16777215)
+    box.setMinimumSize(max(360, box.minimumSizeHint().width()), max(130, box.minimumSizeHint().height()))
     box.resize(max(360, box.sizeHint().width()), max(130, box.sizeHint().height()))
     return box
 

@@ -37,3 +37,6 @@ logs/
 ultralytics_8.1.3_vendor_disabled/
 
 venv_qt6/
+
+# P3 离线语音模型（约42MB，本地放置不入库）
+models/vosk-cn/

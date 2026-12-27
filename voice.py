@@ -105,6 +105,20 @@ class VoiceAnnouncer:
             except Exception:
                 pass
 
+    def clear_queue(self):
+        """清空尚未开始播报的排队项（用于小助手新回答时打断旧的长篇播报）"""
+        while True:
+            try:
+                item = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            if item is None:
+                try:
+                    self._queue.put_nowait(None)
+                except queue.Full:
+                    pass
+                break
+
     def stop(self):
         self._stop_event.set()
         try:
