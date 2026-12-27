@@ -13,9 +13,9 @@ import json
 from PyQt6.QtCore import QObject, pyqtSignal
 # 添加高DPI支持，确保在不同显示设备上正常显示
 if hasattr(Qt, 'AA_EnableHighDpiScaling'):
-    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_EnableHighDpiScaling, True)
 if hasattr(Qt, 'AA_UseHighDpiPixmaps'):
-    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_UseHighDpiPixmaps, True)
 
 # 设置环境变量，在Windows系统上可以改善DPI缩放
 if os.name == 'nt':
@@ -2924,7 +2924,6 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 if __name__ == "__main__":
     from PyQt6 import QtWidgets, QtGui, QtCore
 
-    QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling)  # 自适应分辨率
     app = QApplication(sys.argv)
     win = MainWindow()
     win.show()

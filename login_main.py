@@ -185,7 +185,7 @@ class LoginMainWin(QMainWindow, Ui_LoginWin):
 
 
 if __name__ == "__main__":
-    QtCore.QCoreApplication.setAttribute(QtCore.Qt.ApplicationAttribute.AA_EnableHighDpiScaling)  # 自适应分辨率
+    # Qt6 默认已开启高 DPI 缩放，无需再设置 AA_EnableHighDpiScaling
     app = QApplication(sys.argv)
     win = LoginMainWin()
     win.show()
