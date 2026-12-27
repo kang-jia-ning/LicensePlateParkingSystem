@@ -203,6 +203,18 @@ def apply_qt6_fluent_polish(win):
     for sb in sp.findChildren(QSpinBox):
         sb.setStyleSheet('QSpinBox { color: #1e293b; background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 3px 8px; }')
 
+    # 7.5 系统参数设置页：按钮分级与 Fluent 矢量图标
+    st = getattr(win, 'settings_page', None)
+    if st is not None:
+        style_btn(st.btn_save, 'primary', FluentIcon.SAVE, '保存设置')
+        style_btn(st.btn_reset, 'secondary', FluentIcon.SYNC, '恢复默认设置')
+        style_btn(st.btn_refresh_otp, 'secondary', FluentIcon.SYNC, '换一组验证码')
+        style_btn(st.btn_clean_demo, 'destructive', FluentIcon.DELETE, '授权并清理模拟演示数据')
+        st.btn_save.setMinimumHeight(38)
+        st.btn_reset.setMinimumHeight(38)
+        st.btn_refresh_otp.setMinimumHeight(38)
+        st.btn_clean_demo.setMinimumHeight(38)
+
     # 8. 出入记录日期框加宽，确保 yyyy-MM-dd 十位数字完整显示
     for dname in ('rec_date_start', 'rec_date_end'):
         de = getattr(win, dname, None)

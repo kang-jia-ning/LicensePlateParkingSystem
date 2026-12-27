@@ -1133,7 +1133,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         right_scroll.setFrameShape(QFrame.Shape.NoFrame)
         right_scroll.setStyleSheet('QScrollArea { background: #f1f5f9; border: none; }')
         self.ui.show_frame.setStyleSheet('background-color: #f1f5f9;')
-        self.ui.show_frame.setMinimumSize(900, 680)
+        self.ui.show_frame.setMinimumSize(760, 640)
         self.ui.show_frame.setMaximumSize(16777215, 16777215)
         right_scroll.setWidget(self.ui.show_frame)
         body_lay.addWidget(right_scroll, 1)

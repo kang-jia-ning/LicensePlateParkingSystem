@@ -52,7 +52,7 @@ ACTION_BTN_STYLE = """
 
 def _create_card(title):
     box = QGroupBox(title)
-    box.setStyleSheet('QGroupBox { font-weight: bold; font-size: 13px; border: 1px solid #d0d7de; border-radius: 8px; margin-top: 10px; padding-top: 12px; }')
+    box.setStyleSheet('QGroupBox { font-family: "Microsoft YaHei UI"; font-weight: bold; font-size: 13px; border: 1px solid #e2e8f0; border-radius: 10px; background-color: #ffffff; margin-top: 20px; padding-top: 14px; } QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 10px; top: 0px; padding: 0 4px; }')
     layout = QVBoxLayout(box)
     value_label = QLabel('0')
     value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -182,6 +182,94 @@ class StatsPage(QWidget):
             QMessageBox.critical(self, '导出失败', str(e))
 
 
+SETTINGS_CARD_QSS = """
+QGroupBox {
+    font-family: "Microsoft YaHei UI";
+    font-size: 14px;
+    font-weight: bold;
+    color: #0f172a;
+    background-color: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    margin-top: 22px;
+    padding: 14px 16px 12px 16px;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 12px;
+    top: 0px;
+    padding: 0px 6px;
+    color: #0f172a;
+    background-color: transparent;
+}
+"""
+
+_SPIN_ASSET_CACHE = None
+
+
+def _ensure_spin_assets():
+    """用 Qt 绘制并缓存设置页 SpinBox 小三角箭头与复选框白勾图标（绝对路径引用，不依赖启动目录）"""
+    global _SPIN_ASSET_CACHE
+    if _SPIN_ASSET_CACHE is not None:
+        return _SPIN_ASSET_CACHE
+    import os
+    from PyQt6.QtGui import QPixmap, QPainter, QColor, QPen, QPolygonF, QPainterPath
+    from PyQt6.QtCore import QPointF
+
+    icon_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'UIProgram', 'icons')
+    os.makedirs(icon_dir, exist_ok=True)
+    paths = {}
+    for name, is_up in (('spin_up.png', True), ('spin_down.png', False)):
+        p = os.path.join(icon_dir, name)
+        if not os.path.exists(p):
+            pm = QPixmap(24, 24)
+            pm.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(pm)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor('#64748b'))
+            if is_up:
+                poly = QPolygonF([QPointF(6, 15.5), QPointF(18, 15.5), QPointF(12, 8.5)])
+            else:
+                poly = QPolygonF([QPointF(6, 8.5), QPointF(18, 8.5), QPointF(12, 15.5)])
+            painter.drawPolygon(poly)
+            painter.end()
+            pm.save(p)
+        paths[name] = p.replace('\\', '/')
+
+    chk = os.path.join(icon_dir, 'check_white.png')
+    if not os.path.exists(chk):
+        pm = QPixmap(24, 24)
+        pm.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor('#ffffff'))
+        pen.setWidthF(2.8)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        path = QPainterPath(QPointF(5.5, 12.5))
+        path.lineTo(10.2, 17.0)
+        path.lineTo(18.8, 7.2)
+        painter.drawPath(path)
+        painter.end()
+        pm.save(chk)
+    paths['check_white.png'] = chk.replace('\\', '/')
+    _SPIN_ASSET_CACHE = paths
+    return paths
+
+
+SPIN_ARROW_QSS = (
+    'QSpinBox::up-button, QDoubleSpinBox::up-button { subcontrol-origin: border; subcontrol-position: top right; '
+    'width: 22px; height: 15px; border: none; background: transparent; margin-right: 2px; margin-top: 1px; }'
+    'QSpinBox::down-button, QDoubleSpinBox::down-button { subcontrol-origin: border; subcontrol-position: bottom right; '
+    'width: 22px; height: 15px; border: none; background: transparent; margin-right: 2px; margin-bottom: 1px; }'
+    'QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url(__UP__); width: 10px; height: 10px; }'
+    'QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url(__DOWN__); width: 10px; height: 10px; }'
+)
+
+
 class SettingsPage(QWidget):
     def __init__(self, settings_mgr, on_saved=None, parent=None, db=None):
         super().__init__(parent)
@@ -191,108 +279,241 @@ class SettingsPage(QWidget):
         self.on_demo_cleaned = None
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 14, 20, 14)
-        root.setSpacing(10)
+        root.setContentsMargins(22, 16, 22, 16)
+        root.setSpacing(12)
 
+        # 顶部标题栏：标题+副标题在左，保存/恢复按钮固定在右上角（无需滚到底部）
+        header_row = QHBoxLayout()
+        header_row.setSpacing(12)
+        title_col = QVBoxLayout()
+        title_col.setSpacing(4)
         title = QLabel('系统参数设置')
-        title.setStyleSheet('font-size: 18px; font-weight: bold; color: #2c3e50;')
-        root.addWidget(title)
+        title.setFont(px_font(20, True))
+        title.setStyleSheet('color: #0f172a; font-weight: bold; background: transparent;')
+        subtitle = QLabel('配置停车计费、车位容量、通行权限、道闸 UDP 通信与默认识别算法')
+        subtitle.setFont(px_font(12))
+        subtitle.setStyleSheet('color: #64748b; background: transparent;')
+        title_col.addWidget(title)
+        title_col.addWidget(subtitle)
+        header_row.addLayout(title_col)
+        header_row.addStretch(1)
 
-        fee_box = QGroupBox('停车收费规则')
-        fee_form = QFormLayout(fee_box)
-        self.spin_free_minutes = QSpinBox()
+        self.btn_save = QPushButton('保存设置')
+        self.btn_save.setMinimumSize(118, 38)
+        self.btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_save.clicked.connect(self.save_settings)
+        self.btn_reset = QPushButton('恢复默认设置')
+        self.btn_reset.setMinimumSize(118, 38)
+        self.btn_reset.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_reset.clicked.connect(self.reset_defaults)
+        header_row.addWidget(self.btn_save)
+        header_row.addWidget(self.btn_reset)
+        root.addLayout(header_row)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(14)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+
+        # 1. 停车收费规则卡片
+        fee_box = self._make_card('停车收费规则')
+        fee_form = self._make_form(fee_box)
+        self.spin_free_minutes = self._prep_input(QSpinBox())
         self.spin_free_minutes.setRange(0, 1440)
-        self.spin_hourly_rate = QDoubleSpinBox()
+        self.spin_hourly_rate = self._prep_input(QDoubleSpinBox())
         self.spin_hourly_rate.setRange(0, 1000)
         self.spin_hourly_rate.setDecimals(2)
-        self.spin_daily_cap = QDoubleSpinBox()
+        self.spin_daily_cap = self._prep_input(QDoubleSpinBox())
         self.spin_daily_cap.setRange(1, 100000)
         self.spin_daily_cap.setDecimals(2)
-        fee_form.addRow('免费停车时长（分钟）', self.spin_free_minutes)
-        fee_form.addRow('每小时收费（元，不足1小时按1小时）', self.spin_hourly_rate)
-        fee_form.addRow('单日封顶金额（元/24小时）', self.spin_daily_cap)
+        self.spin_hourly_rate.setToolTip('不足 1 小时按 1 小时计费')
+        fee_form.addRow(self._make_label('免费停车时长（分钟）'), self.spin_free_minutes)
+        fee_form.addRow(self._make_label('每小时收费（元）'), self.spin_hourly_rate)
+        fee_form.addRow(self._make_label('单日封顶（元/24小时）'), self.spin_daily_cap)
         self.fee_hint_label = QLabel()
-        self.fee_hint_label.setStyleSheet('color: #555; font-size: 12px;')
+        self.fee_hint_label.setWordWrap(True)
+        self.fee_hint_label.setFont(px_font(12))
+        self.fee_hint_label.setStyleSheet(
+            'background-color: #eff6ff; color: #1d4ed8; border-radius: 6px; padding: 8px 10px; font-weight: normal;'
+        )
         fee_form.addRow(self.fee_hint_label)
-        root.addWidget(fee_box)
+        grid.addWidget(fee_box, 0, 0)
 
-        park_box = QGroupBox('车位与通行策略')
-        park_form = QFormLayout(park_box)
-        self.spin_total_spaces = QSpinBox()
+        # 2. 车位与通行策略卡片
+        park_box = self._make_card('车位与通行策略')
+        park_form = self._make_form(park_box)
+        self.spin_total_spaces = self._prep_input(QSpinBox())
         self.spin_total_spaces.setRange(1, 100000)
-        self.chk_access_control = QCheckBox('启用登记车辆权限与有效期控制（默认开启）')
-        self.chk_allow_unregistered = QCheckBox('允许未登记（外来）车辆自动识别通行')
-        self.spin_cooldown = QSpinBox()
+        self.spin_cooldown = self._prep_input(QSpinBox())
         self.spin_cooldown.setRange(0, 600)
-        park_form.addRow('停车场总车位数', self.spin_total_spaces)
-        park_form.addRow('同车识别冷却时间（秒）', self.spin_cooldown)
+        self.chk_access_control = QCheckBox('启用登记车辆权限与有效期控制')
+        self.chk_allow_unregistered = QCheckBox('允许未登记（外来）车辆自动通行')
+        check_url = _ensure_spin_assets()['check_white.png']
+        for chk in (self.chk_access_control, self.chk_allow_unregistered):
+            chk.setFont(px_font(13))
+            chk.setMinimumHeight(28)
+            chk.setStyleSheet(
+                'QCheckBox { font-family: "Microsoft YaHei UI"; font-size: 13px; color: #1e293b; spacing: 10px; background: transparent; }'
+                'QCheckBox::indicator { width: 16px; height: 16px; border-radius: 4px; border: 1.5px solid #94a3b8; background-color: #ffffff; }'
+                f'QCheckBox::indicator:checked {{ background-color: #2563eb; border-color: #2563eb; image: url({check_url}); }}'
+                'QCheckBox::indicator:hover { border-color: #2563eb; }'
+            )
+        park_form.addRow(self._make_label('停车场总车位数'), self.spin_total_spaces)
+        park_form.addRow(self._make_label('识别冷却时间（秒）'), self.spin_cooldown)
         park_form.addRow(self.chk_access_control)
         park_form.addRow(self.chk_allow_unregistered)
-        root.addWidget(park_box)
+        grid.addWidget(park_box, 0, 1)
 
-        net_box = QGroupBox('道闸硬件通信（UDP）')
-        net_form = QFormLayout(net_box)
-        self.edit_server_ip = QLineEdit()
-        self.spin_server_port = QSpinBox()
+        # 3. 道闸硬件通信（UDP）卡片
+        net_box = self._make_card('道闸硬件通信（UDP）')
+        net_form = self._make_form(net_box)
+        self.edit_server_ip = self._prep_input(QLineEdit())
+        self.spin_server_port = self._prep_input(QSpinBox())
         self.spin_server_port.setRange(1, 65535)
-        self.edit_client_ip = QLineEdit()
-        self.spin_client_port = QSpinBox()
+        self.edit_client_ip = self._prep_input(QLineEdit())
+        self.spin_client_port = self._prep_input(QSpinBox())
         self.spin_client_port.setRange(1, 65535)
-        net_form.addRow('本机监听 IP', self.edit_server_ip)
-        net_form.addRow('本机监听端口', self.spin_server_port)
-        net_form.addRow('舵机控制器 IP', self.edit_client_ip)
-        net_form.addRow('舵机控制器端口', self.spin_client_port)
+        net_form.addRow(self._make_label('本机监听 IP'), self.edit_server_ip)
+        net_form.addRow(self._make_label('本机监听端口'), self.spin_server_port)
+        net_form.addRow(self._make_label('舵机控制器 IP'), self.edit_client_ip)
+        net_form.addRow(self._make_label('舵机控制器端口'), self.spin_client_port)
         net_tip = QLabel('提示：修改 UDP 网络参数保存后需重启软件生效。')
-        net_tip.setStyleSheet('color: #c0392b; font-size: 12px;')
+        net_tip.setWordWrap(True)
+        net_tip.setFont(px_font(12))
+        net_tip.setStyleSheet('color: #b45309; background-color: #fffbeb; border-radius: 6px; padding: 6px 10px;')
         net_form.addRow(net_tip)
-        root.addWidget(net_box)
+        grid.addWidget(net_box, 1, 0)
 
-        alg_box = QGroupBox('识别偏好')
-        alg_form = QFormLayout(alg_box)
-        self.combo_default_alg = QComboBox()
+        # 4. 识别偏好卡片
+        alg_box = self._make_card('识别偏好')
+        alg_form = self._make_form(alg_box)
+        self.combo_default_alg = self._prep_input(QComboBox())
+        self.combo_default_alg.setMinimumWidth(260)
         self.combo_default_alg.addItem('YOLO+LPRNet')
         self.combo_default_alg.addItem('HyperLPR（轻量基础版）')
         self.combo_default_alg.addItem('Chinese LPR Transformer')
         self.combo_default_alg.addItem('YOLO-OBB 旋转框 + LPRNet（推荐）')
-        alg_form.addRow('默认识别算法', self.combo_default_alg)
-        root.addWidget(alg_box)
+        alg_form.addRow(self._make_label('默认识别算法'), self.combo_default_alg)
+        alg_tip = QLabel(
+            '说明：保存后自动同步到「车牌识别」页的算法选择框。\n'
+            '推荐保持默认的 YOLO-OBB 旋转框 + LPRNet，在斜向、透视变形场景下识别率最高。'
+        )
+        alg_tip.setWordWrap(True)
+        alg_tip.setFont(px_font(12))
+        alg_tip.setStyleSheet('color: #64748b; line-height: normal; padding-top: 4px; background: transparent;')
+        alg_form.addRow(alg_tip)
+        grid.addWidget(alg_box, 1, 1)
 
-        btn_bar = QHBoxLayout()
-        self.btn_save = QPushButton('保存设置')
-        self.btn_save.setStyleSheet(ACTION_BTN_STYLE)
-        self.btn_save.clicked.connect(self.save_settings)
-        self.btn_reset = QPushButton('恢复默认设置')
-        self.btn_reset.clicked.connect(self.reset_defaults)
-        btn_bar.addWidget(self.btn_save)
-        btn_bar.addWidget(self.btn_reset)
-        btn_bar.addStretch(1)
-        root.addLayout(btn_bar)
-
+        root.addLayout(grid)
+        self.cards_grid = grid
+        self.fee_box, self.park_box, self.net_box, self.alg_box = fee_box, park_box, net_box, alg_box
         self._build_demo_clean_panel(root)
         root.addStretch(1)
 
         self.spin_free_minutes.valueChanged.connect(self._update_fee_hint)
         self.spin_hourly_rate.valueChanged.connect(self._update_fee_hint)
         self.spin_daily_cap.valueChanged.connect(self._update_fee_hint)
+        self._is_compact = None
+        self._layout_cards(False)
+        self._is_compact = self.width() < 960
+        if self._is_compact:
+            self._layout_cards(True)
         self.load_from_settings()
 
+    @staticmethod
+    def _make_card(title_text):
+        box = QGroupBox(title_text)
+        box.setStyleSheet(SETTINGS_CARD_QSS)
+        return box
+
+    @staticmethod
+    def _make_form(box):
+        form = QFormLayout(box)
+        form.setContentsMargins(16, 14, 16, 4)
+        form.setHorizontalSpacing(18)
+        form.setVerticalSpacing(12)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
+        return form
+
+    @staticmethod
+    def _make_label(text):
+        lbl = QLabel(text)
+        lbl.setFont(px_font(13))
+        lbl.setStyleSheet('color: #334155; font-weight: normal; background: transparent; border: none;')
+        return lbl
+
+    @staticmethod
+    def _prep_input(widget):
+        widget.setMinimumHeight(32)
+        widget.setMinimumWidth(180)
+        widget.setFont(px_font(13))
+        if isinstance(widget, QDoubleSpinBox):
+            sel = 'QDoubleSpinBox'
+        elif isinstance(widget, QSpinBox):
+            sel = 'QSpinBox'
+        elif isinstance(widget, QComboBox):
+            sel = 'QComboBox'
+        else:
+            sel = 'QLineEdit'
+        base_qss = (
+            f'{sel} {{ color: #0f172a; background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; '
+            'padding: 4px 10px; font-family: "Microsoft YaHei UI"; font-size: 13px; }}'
+        )
+        if isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+            assets = _ensure_spin_assets()
+            arrow_qss = SPIN_ARROW_QSS.replace('__UP__', assets['spin_up.png']).replace('__DOWN__', assets['spin_down.png'])
+            widget.setStyleSheet(base_qss + arrow_qss)
+        else:
+            widget.setStyleSheet(base_qss)
+        return widget
+
+    def _layout_cards(self, compact):
+        """根据可用宽度在双列网格与单列全宽流式之间切换，保证窄窗口下标签和提示框绝不挤压截断"""
+        cards = (self.fee_box, self.park_box, self.net_box, self.alg_box)
+        targets = [(i, 0, 1, 2) for i in range(4)] if compact else [
+            (0, 0, 1, 1), (0, 1, 1, 1), (1, 0, 1, 1), (1, 1, 1, 1)
+        ]
+        for w, (row, col, rs, cs) in zip(cards, targets):
+            item = self.cards_grid.itemAtPosition(row, col)
+            current = self.cards_grid.getItemPosition(self.cards_grid.indexOf(w)) if self.cards_grid.indexOf(w) >= 0 else None
+            if current != (row, col, rs, cs):
+                self.cards_grid.addWidget(w, row, col, rs, cs)
+        for r in range(6):
+            self.cards_grid.setRowStretch(r, 0)
+        self.cards_grid.setRowStretch(4 if compact else 2, 1)
+        self.updateGeometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = self.width() < 960
+        if getattr(self, '_is_compact', None) != compact and hasattr(self, 'cards_grid'):
+            self._is_compact = compact
+            self._layout_cards(compact)
+
     def _build_demo_clean_panel(self, root):
-        otp_box = QGroupBox('演示数据清理（分段验证码安全授权 · 仅清理模拟车辆）')
+        otp_box = self._make_card('演示数据清理（分段验证码安全授权 · 仅清理模拟车辆）')
         lay = QVBoxLayout(otp_box)
-        lay.setContentsMargins(16, 28, 16, 14)
-        lay.setSpacing(8)
+        lay.setContentsMargins(16, 16, 16, 14)
+        lay.setSpacing(10)
         desc = QLabel('说明：用于快速清除“车位可视化”页一键生成的模拟演示进出记录，不影响白名单车辆与真实进出记录。请输入安全授权码确认操作。')
         desc.setWordWrap(True)
         desc.setFont(px_font(12))
-        desc.setStyleSheet('color: #64748b;')
+        desc.setStyleSheet('color: #64748b; background: transparent;')
         lay.addWidget(desc)
 
         row1 = QHBoxLayout()
+        row1.setSpacing(12)
         self.otp_code_label = QLabel('')
-        self.otp_code_label.setFont(px_font(15, True))
-        self.otp_code_label.setStyleSheet('background-color: #eff6ff; color: #1d4ed8; border: 1px dashed #60a5fa; border-radius: 8px; padding: 6px 14px;')
+        self.otp_code_label.setFont(px_font(14, True))
+        self.otp_code_label.setMinimumHeight(38)
+        self.otp_code_label.setStyleSheet('background-color: #eff6ff; color: #1d4ed8; border: 1px dashed #60a5fa; border-radius: 8px; padding: 6px 16px;')
         self.btn_refresh_otp = QPushButton('换一组验证码')
         self.btn_refresh_otp.setFont(px_font(12))
+        self.btn_refresh_otp.setMinimumHeight(38)
+        self.btn_refresh_otp.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_refresh_otp.clicked.connect(self.generate_otp)
         row1.addWidget(self.otp_code_label)
         row1.addWidget(self.btn_refresh_otp)
@@ -300,10 +521,16 @@ class SettingsPage(QWidget):
         lay.addLayout(row1)
 
         row2 = QHBoxLayout()
+        row2.setSpacing(14)
         self.otp_input = OtpInputWidget(6)
         self.btn_clean_demo = QPushButton('授权并清理模拟演示数据')
         self.btn_clean_demo.setFont(px_font(13, True))
-        self.btn_clean_demo.setStyleSheet('background-color: #dc2626; color: #ffffff; border: none; border-radius: 8px; padding: 8px 16px;')
+        self.btn_clean_demo.setMinimumHeight(40)
+        self.btn_clean_demo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_clean_demo.setStyleSheet(
+            'QPushButton { background-color: #dc2626; color: #ffffff; border: none; border-radius: 8px; padding: 8px 18px; font-family: "Microsoft YaHei UI"; }'
+            'QPushButton:hover { background-color: #b91c1c; }'
+        )
         self.btn_clean_demo.clicked.connect(lambda: self.cleanup_demo_records())
         row2.addWidget(self.otp_input)
         row2.addWidget(self.btn_clean_demo)

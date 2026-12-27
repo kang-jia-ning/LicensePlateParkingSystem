@@ -36,14 +36,23 @@ QPushButton:disabled {
 }
 
 /* 输入框 / 下拉框 / 日期框 */
-QLineEdit, QComboBox, QDateEdit {
+QLineEdit, QComboBox, QDateEdit, QSpinBox, QDoubleSpinBox, QTimeEdit, QDateTimeEdit {
     border: 1px solid #cbd5e1;
     border-radius: 6px;
     padding: 4px 8px;
     font-size: 13px;
+    font-family: "Microsoft YaHei UI";
     background-color: #ffffff;
     color: #0f172a;
     min-height: 20px;
+    selection-background-color: #bfdbfe;
+    selection-color: #0f172a;
+}
+
+QSpinBox:disabled, QDoubleSpinBox:disabled, QLineEdit:disabled, QComboBox:disabled {
+    background-color: #f8fafc;
+    color: #94a3b8;
+    border-color: #e2e8f0;
 }
 
 QLineEdit:focus, QComboBox:focus, QDateEdit:focus {
@@ -123,23 +132,14 @@ QRadioButton::indicator:checked {
 }
 
 QCheckBox {
+    font-family: "Microsoft YaHei UI";
     font-size: 13px;
+    font-weight: normal;
     color: #1e293b;
-    spacing: 6px;
+    spacing: 8px;
 }
 
-QCheckBox::indicator {
-    width: 14px;
-    height: 14px;
-    border-radius: 4px;
-    border: 1.5px solid #cbd5e1;
-    background-color: #ffffff;
-}
-
-QCheckBox::indicator:checked {
-    background-color: #2563eb;
-    border-color: #2563eb;
-}
+/* 复选框指示器交给 Qt6 原生绘制，避免纯色块无勾号问题 */
 
 /* 分组框：仅外观，不改 margin/padding 以免打乱固定 geometry 页面 */
 QGroupBox {
