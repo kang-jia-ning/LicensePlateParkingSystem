@@ -58,6 +58,7 @@ from voice import VoiceAnnouncer
 from ui_extensions import (
     StatsPage, SettingsPage, attach_whitelist_buttons, NAV_BTN_STYLE
 )
+from space_visual_page import SpaceVisualPage
 
 PLATE_COLOR_OPTIONS = ('蓝色', '绿色', '黄色', '白色', '黑色', '未知')
 REGISTERED_TABLE_HEADERS = [
@@ -670,6 +671,8 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
         self.speak_text(decision.voice_text)
         self._reload_data_caches()
+        if getattr(self, 'space_page', None) is not None and self.space_page.isVisible():
+            self.space_page.refresh(preserve=True)
 
         if source == 'image':
             if not decision.access_granted:
@@ -834,6 +837,10 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self.about_page = AboutPage()
         self.stats_page = StatsPage(self.db, self.settings_mgr)
         self.settings_page = SettingsPage(self.settings_mgr, on_saved=self._on_settings_saved)
+        self.space_page = SpaceVisualPage(
+            self.db, self.settings_mgr, service=self.service,
+            on_data_changed=self._on_space_data_changed
+        )
 
         self.qls = QStackedLayout(self.ui.show_frame)
         self.qls.addWidget(self.recognition_page)      # 0
@@ -843,16 +850,19 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self.qls.addWidget(self.about_page)            # 4
         self.qls.addWidget(self.stats_page)            # 5
         self.qls.addWidget(self.settings_page)         # 6
+        self.qls.addWidget(self.space_page)            # 7
 
         # 在运行时向左侧导航栏插入新按钮（不重新生成手写修改过的 MainPro.py）
         self.stats_btn = self._create_nav_button('statsBtn', '📊  运营统计')
         self.settings_btn = self._create_nav_button('settingsBtn', '⚙️  系统设置')
-        self.ui.verticalLayout.insertWidget(4, self.stats_btn)
-        self.ui.verticalLayout.insertWidget(5, self.settings_btn)
+        self.space_btn = self._create_nav_button('spaceBtn', '🅿️  车位可视化')
+        self.ui.verticalLayout.insertWidget(4, self.space_btn)
+        self.ui.verticalLayout.insertWidget(5, self.stats_btn)
+        self.ui.verticalLayout.insertWidget(6, self.settings_btn)
 
         nav_buttons = [
             self.ui.RecBtn, self.ui.infoEntryBtn, self.ui.dataManageBtn, self.ui.recRecordBtn,
-            self.stats_btn, self.settings_btn,
+            self.space_btn, self.stats_btn, self.settings_btn,
         ]
         for btn in nav_buttons:
             btn.clicked.connect(self.buttonIsClicked)
@@ -875,9 +885,10 @@ class MainWindow(QMainWindow,Ui_MainWindow):
     def _create_nav_button(self, obj_name, text):
         btn = QPushButton(text, self.ui.layoutWidget)
         btn.setObjectName(obj_name)
-        btn.setMinimumHeight(60)
-        btn.setMaximumHeight(60)
-        font = QFont('Microsoft YaHei UI', 14)
+        btn.setMinimumHeight(52)
+        btn.setMaximumHeight(56)
+        font = QFont('Microsoft YaHei UI')
+        font.setPixelSize(16)
         font.setBold(True)
         btn.setFont(font)
         btn.setStyleSheet(NAV_BTN_STYLE)
@@ -1053,6 +1064,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         gb_lay = QVBoxLayout(self.ui.groupBox)
         gb_lay.setContentsMargins(10, 28, 10, 10)
         gb_lay.addWidget(self.ui.layoutWidget)
+        self.ui.verticalLayout.setSpacing(10)
         self.ui.verticalLayout.addStretch(1)
         for btn in self.ui.groupBox.findChildren(QPushButton):
             btn.setMinimumWidth(0)
@@ -1179,6 +1191,14 @@ class MainWindow(QMainWindow,Ui_MainWindow):
     def time_show_fun(self):
         pass
 
+    def _on_space_data_changed(self):
+        """车位可视化页手动模拟进出场/改容量后，同步刷新缓存表格、运营统计与设置页"""
+        self._reload_data_caches()
+        if hasattr(self, 'stats_page'):
+            self.stats_page.refresh()
+        if hasattr(self, 'settings_page'):
+            self.settings_page.load_from_settings()
+
     def buttonIsClicked(self):
         sender_widget = self.sender()
         sender = sender_widget.objectName() if sender_widget is not None else ""
@@ -1189,6 +1209,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             "recRecordBtn": 3,
             "statsBtn": 5,
             "settingsBtn": 6,
+            "spaceBtn": 7,
         }
         index = dic.get(sender, 0)
         self.qls.setCurrentIndex(index)
@@ -1210,6 +1231,8 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             self.stats_page.refresh()
         elif index == 6:
             self.settings_page.load_from_settings()
+        elif index == 7:
+            self.space_page.refresh(preserve=True)
 
         if self.is_camera_open is True:
             self.video_stop()
@@ -1221,7 +1244,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         """
         sender = self.sender()
         btns = [self.ui.RecBtn, self.ui.infoEntryBtn, self.ui.dataManageBtn, self.ui.recRecordBtn,
-                self.stats_btn, self.settings_btn]
+                self.space_btn, self.stats_btn, self.settings_btn]
         for btn in btns:
             if btn == sender:
                 btn.setStyleSheet("background-color: lawngreen")
