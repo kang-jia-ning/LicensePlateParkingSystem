@@ -14,11 +14,30 @@ TIME_FMT = '%Y-%m-%d %H:%M:%S'
 
 REGISTERED_COLUMNS = [
     '序号', '车辆牌照', '车牌颜色', '照片路径', '登记日期', '截止日期',
-    '业主姓名', '业主电话', '业主地址', '修改时间'
+    '固定车位', '业主姓名', '业主电话', '业主地址', '修改时间'
 ]
 RECORD_COLUMNS = [
     '序号', '车辆牌照', '车牌颜色', '进入时间', '外出时间', '车辆类型',
-    '停车时长(分)', '费用'
+    '车位号', '停车时长(分)', '费用'
+]
+
+SPACE_STATUS_LABELS = {
+    'free': '空闲',
+    'occupied': '已占用',
+    'reserved': '月租预留',
+    'fault': '故障维护',
+}
+
+# 默认停车场布局：地下2层(B1/B2) x 每层4个区(A/B/C/D)，每区50个车位，共400个
+DEFAULT_ZONE_SPECS = [
+    ('B1-A', 'B1', '地下一层A区', 50),
+    ('B1-B', 'B1', '地下一层B区', 50),
+    ('B1-C', 'B1', '地下一层C区', 50),
+    ('B1-D', 'B1', '地下一层D区', 50),
+    ('B2-A', 'B2', '地下二层A区', 50),
+    ('B2-B', 'B2', '地下二层B区', 50),
+    ('B2-C', 'B2', '地下二层C区', 50),
+    ('B2-D', 'B2', '地下二层D区', 50),
 ]
 
 _REGISTERED_FIELD_MAP = {
@@ -26,6 +45,7 @@ _REGISTERED_FIELD_MAP = {
     '照片路径': 'photo_path', 'photo_path': 'photo_path',
     '登记日期': 'register_date', 'register_date': 'register_date',
     '截止日期': 'expire_date', 'expire_date': 'expire_date',
+    '固定车位': 'fixed_space_no', 'fixed_space_no': 'fixed_space_no',
     '业主姓名': 'owner_name', 'owner_name': 'owner_name',
     '业主电话': 'owner_phone', 'owner_phone': 'owner_phone',
     '业主地址': 'owner_address', 'owner_address': 'owner_address',
@@ -37,6 +57,7 @@ _RECORD_FIELD_MAP = {
     '进入时间': 'entry_time', 'entry_time': 'entry_time',
     '外出时间': 'exit_time', 'exit_time': 'exit_time',
     '车辆类型': 'vehicle_type', 'vehicle_type': 'vehicle_type',
+    '车位号': 'space_no', 'space_no': 'space_no',
     '停车时长(分)': 'duration_minutes', 'duration_minutes': 'duration_minutes',
     '费用': 'fee', 'fee': 'fee',
 }
@@ -93,6 +114,39 @@ def _now_str():
     return datetime.datetime.now().strftime(TIME_FMT)
 
 
+def _validate_fixed_space_in_conn(conn, space_no, exclude_plate=None):
+    space_no = _clean_text(space_no).upper()
+    if not space_no:
+        return ''
+    row = conn.execute('SELECT space_no FROM parking_spaces WHERE space_no=?', (space_no,)).fetchone()
+    if not row:
+        raise ValueError(f'固定车位号「{space_no}」不存在，请检查格式（如 B1-A-001）')
+    q = 'SELECT plate_number FROM registered_vehicles WHERE fixed_space_no=?'
+    params = [space_no]
+    if exclude_plate:
+        q += ' AND plate_number != ?'
+        params.append(exclude_plate)
+    other = conn.execute(q, params).fetchone()
+    if other:
+        raise ValueError(f'车位 {space_no} 已被车牌 {other[0]} 绑定为固定车位')
+    return space_no
+
+
+def _sync_reserved_spaces(conn):
+    """保持月租预留状态一致：已绑定固定车位且空闲 -> reserved；不再绑定固定车位且仍为预留 -> free"""
+    now_text = _now_str()
+    conn.execute('''
+        UPDATE parking_spaces SET status='free', updated_at=?
+        WHERE status='reserved'
+          AND space_no NOT IN (SELECT fixed_space_no FROM registered_vehicles WHERE fixed_space_no != '')
+    ''', (now_text,))
+    conn.execute('''
+        UPDATE parking_spaces SET status='reserved', updated_at=?
+        WHERE status='free'
+          AND space_no IN (SELECT fixed_space_no FROM registered_vehicles WHERE fixed_space_no != '')
+    ''', (now_text,))
+
+
 class DatabaseManager:
     def __init__(self, db_path='data/parking.db'):
         self.db_path = db_path
@@ -120,6 +174,7 @@ class DatabaseManager:
                         owner_name TEXT DEFAULT '',
                         owner_phone TEXT DEFAULT '',
                         owner_address TEXT DEFAULT '',
+                        fixed_space_no TEXT NOT NULL DEFAULT '',
                         updated_at TEXT
                     )
                 ''')
@@ -131,18 +186,76 @@ class DatabaseManager:
                         entry_time TEXT,
                         exit_time TEXT,
                         vehicle_type TEXT,
+                        space_no TEXT NOT NULL DEFAULT '',
                         duration_minutes INTEGER,
                         fee REAL NOT NULL DEFAULT 0
                     )
                 ''')
                 conn.execute('CREATE INDEX IF NOT EXISTS idx_records_plate_exit ON parking_records(plate_number, exit_time)')
                 conn.execute('CREATE INDEX IF NOT EXISTS idx_records_entry_time ON parking_records(entry_time)')
+                conn.execute('''
+                    CREATE TABLE IF NOT EXISTS parking_zones (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        code TEXT NOT NULL UNIQUE,
+                        floor TEXT NOT NULL,
+                        zone_name TEXT NOT NULL,
+                        capacity INTEGER NOT NULL,
+                        sort_order INTEGER NOT NULL DEFAULT 0
+                    )
+                ''')
+                conn.execute('''
+                    CREATE TABLE IF NOT EXISTS parking_spaces (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        space_no TEXT NOT NULL UNIQUE,
+                        zone_id INTEGER NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'free',
+                        plate_number TEXT DEFAULT '',
+                        record_id INTEGER,
+                        updated_at TEXT
+                    )
+                ''')
+                conn.execute('CREATE INDEX IF NOT EXISTS idx_spaces_zone_status ON parking_spaces(zone_id, status)')
+                conn.execute('CREATE INDEX IF NOT EXISTS idx_spaces_record ON parking_spaces(record_id)')
+                conn.execute('CREATE INDEX IF NOT EXISTS idx_spaces_plate ON parking_spaces(plate_number)')
+
+                # 平滑升级已有数据库（已有行不受影响，仅新增带默认值的列）
+                self._ensure_column(conn, 'registered_vehicles', 'fixed_space_no', "TEXT NOT NULL DEFAULT ''")
+                self._ensure_column(conn, 'parking_records', 'space_no', "TEXT NOT NULL DEFAULT ''")
+                conn.execute('CREATE INDEX IF NOT EXISTS idx_records_space ON parking_records(space_no)')
+                self._seed_default_zones_in_conn(conn)
+
+    @staticmethod
+    def _ensure_column(conn, table, column, ddl_type):
+        cols = [r[1] for r in conn.execute(f'PRAGMA table_info({table})').fetchall()]
+        if column not in cols:
+            conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {ddl_type}')
+
+    @staticmethod
+    def _seed_default_zones_in_conn(conn):
+        cnt = conn.execute('SELECT COUNT(*) FROM parking_zones').fetchone()[0]
+        if cnt > 0:
+            return
+        now_text = _now_str()
+        for sort_idx, (code, floor, zone_name, capacity) in enumerate(DEFAULT_ZONE_SPECS):
+            cur = conn.execute(
+                'INSERT OR IGNORE INTO parking_zones (code, floor, zone_name, capacity, sort_order) VALUES (?, ?, ?, ?, ?)',
+                (code, floor, zone_name, int(capacity), sort_idx)
+            )
+            row = conn.execute('SELECT id FROM parking_zones WHERE code=?', (code,)).fetchone()
+            zone_id = row[0]
+            for i in range(1, int(capacity) + 1):
+                space_no = f'{code}-{i:03d}'
+                conn.execute('''
+                    INSERT OR IGNORE INTO parking_spaces
+                    (space_no, zone_id, status, plate_number, record_id, updated_at)
+                    VALUES (?, ?, 'free', '', NULL, ?)
+                ''', (space_no, zone_id, now_text))
 
     # ---------------- 登记车辆（白名单） ----------------
 
     def add_registered(self, plate_number, plate_color='蓝色', photo_path='',
                        register_date='', expire_date='', owner_name='',
-                       owner_phone='', owner_address='', updated_at=None):
+                       owner_phone='', owner_address='', fixed_space_no='', updated_at=None):
         plate = _clean_text(plate_number).upper()
         if not plate:
             raise ValueError('车牌号不能为空')
@@ -151,15 +264,17 @@ class DatabaseManager:
         now_text = updated_at or _now_str()
         with closing(self._connect()) as conn:
             with conn:
+                fixed_no = _validate_fixed_space_in_conn(conn, fixed_space_no, exclude_plate=plate)
                 try:
                     cur = conn.execute('''
                         INSERT INTO registered_vehicles
                         (plate_number, plate_color, photo_path, register_date, expire_date,
-                         owner_name, owner_phone, owner_address, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         owner_name, owner_phone, owner_address, fixed_space_no, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ''', (plate, _clean_text(plate_color) or '未知', _clean_text(photo_path),
                           reg_date, exp_date, _clean_text(owner_name),
-                          _clean_text(owner_phone), _clean_text(owner_address), now_text))
+                          _clean_text(owner_phone), _clean_text(owner_address), fixed_no, now_text))
+                    _sync_reserved_spaces(conn)
                     return cur.lastrowid
                 except sqlite3.IntegrityError as e:
                     raise ValueError(f'车牌号 {plate} 已存在') from e
@@ -198,13 +313,22 @@ class DatabaseManager:
     def _execute_registered_update(self, where_sql, where_param, updates):
         if not updates:
             return False
-        set_clause = ', '.join(f'{col}=?' for col in updates)
-        params = list(updates.values()) + [where_param]
         with closing(self._connect()) as conn:
             with conn:
+                cur_plate_row = conn.execute(
+                    f'SELECT plate_number FROM registered_vehicles WHERE {where_sql}=?', (where_param,)
+                ).fetchone()
+                cur_plate = cur_plate_row[0] if cur_plate_row else None
+                if 'fixed_space_no' in updates:
+                    updates['fixed_space_no'] = _validate_fixed_space_in_conn(
+                        conn, updates['fixed_space_no'], exclude_plate=cur_plate
+                    )
+                set_clause = ', '.join(f'{col}=?' for col in updates)
+                params = list(updates.values()) + [where_param]
                 cur = conn.execute(
                     f'UPDATE registered_vehicles SET {set_clause} WHERE {where_sql}=?', params
                 )
+                _sync_reserved_spaces(conn)
                 return cur.rowcount > 0
 
     def update_registered(self, plate_number, fields_dict):
@@ -224,6 +348,7 @@ class DatabaseManager:
         with closing(self._connect()) as conn:
             with conn:
                 cur = conn.execute(f'DELETE FROM registered_vehicles WHERE id IN ({placeholders})', ids)
+                _sync_reserved_spaces(conn)
                 return cur.rowcount
 
     def get_registered(self, plate_number):
@@ -239,9 +364,9 @@ class DatabaseManager:
                 like = f'%{keyword}%'
                 rows = conn.execute('''
                     SELECT * FROM registered_vehicles
-                    WHERE plate_number LIKE ? OR owner_name LIKE ?
+                    WHERE plate_number LIKE ? OR owner_name LIKE ? OR fixed_space_no LIKE ?
                     ORDER BY id DESC
-                ''', (like, like)).fetchall()
+                ''', (like, like, like)).fetchall()
             else:
                 rows = conn.execute('SELECT * FROM registered_vehicles ORDER BY id DESC').fetchall()
             return [dict(r) for r in rows]
@@ -300,17 +425,67 @@ class DatabaseManager:
 
     # ---------------- 进出记录 ----------------
 
-    def create_entry(self, plate_number, plate_color='未知', entry_time=None, vehicle_type='外来车辆'):
+    @staticmethod
+    def _pick_space_no_in_conn(conn, plate, manual_space_no=None):
+        """在事务内为入场车辆挑选车位号：显式指定优先，其次月租固定车位，最后按区域顺序取空闲车位"""
+        plate = _clean_text(plate).upper()
+        if manual_space_no:
+            space_no = _clean_text(manual_space_no).upper()
+            row = conn.execute('SELECT * FROM parking_spaces WHERE space_no=?', (space_no,)).fetchone()
+            if not row:
+                raise ValueError(f'车位 {space_no} 不存在')
+            status = row['status']
+            if status == 'fault':
+                raise ValueError(f'车位 {space_no} 处于故障维护状态，不可停放')
+            if status == 'occupied' and (row['plate_number'] or '') != plate:
+                raise ValueError(f'车位 {space_no} 已被车辆 {row["plate_number"]} 占用')
+            if status == 'reserved':
+                bound = conn.execute(
+                    'SELECT 1 FROM registered_vehicles WHERE fixed_space_no=? AND plate_number=?',
+                    (space_no, plate)
+                ).fetchone()
+                if not bound:
+                    raise ValueError(f'车位 {space_no} 是其他车辆的月租固定车位，不可占用')
+            return space_no
+
+        fixed_row = conn.execute('SELECT fixed_space_no FROM registered_vehicles WHERE plate_number=?', (plate,)).fetchone()
+        if fixed_row and fixed_row[0]:
+            fs_no = fixed_row[0]
+            fs = conn.execute('SELECT status, plate_number FROM parking_spaces WHERE space_no=?', (fs_no,)).fetchone()
+            if fs and (fs['status'] in ('free', 'reserved') or (fs['status'] == 'occupied' and fs['plate_number'] == plate)):
+                return fs_no
+
+        row = conn.execute('''
+            SELECT s.space_no FROM parking_spaces s
+            JOIN parking_zones z ON z.id = s.zone_id
+            WHERE s.status='free'
+            ORDER BY z.sort_order ASC, s.space_no ASC
+            LIMIT 1
+        ''').fetchone()
+        return row['space_no'] if row else ''
+
+    def create_entry(self, plate_number, plate_color='未知', entry_time=None, vehicle_type='外来车辆',
+                     space_no=None, allocate_space=True):
         plate = _clean_text(plate_number).upper()
         entry_text = normalize_datetime_text(entry_time) if entry_time else _now_str()
         with closing(self._connect()) as conn:
             with conn:
+                chosen_space = ''
+                if space_no or allocate_space:
+                    chosen_space = self._pick_space_no_in_conn(conn, plate, space_no)
                 cur = conn.execute('''
                     INSERT INTO parking_records
-                    (plate_number, plate_color, entry_time, exit_time, vehicle_type, duration_minutes, fee)
-                    VALUES (?, ?, ?, NULL, ?, NULL, 0)
-                ''', (plate, _clean_text(plate_color) or '未知', entry_text, _clean_text(vehicle_type)))
-                return cur.lastrowid
+                    (plate_number, plate_color, entry_time, exit_time, vehicle_type, space_no, duration_minutes, fee)
+                    VALUES (?, ?, ?, NULL, ?, ?, NULL, 0)
+                ''', (plate, _clean_text(plate_color) or '未知', entry_text, _clean_text(vehicle_type), chosen_space))
+                record_id = cur.lastrowid
+                if chosen_space:
+                    conn.execute('''
+                        UPDATE parking_spaces
+                        SET status='occupied', plate_number=?, record_id=?, updated_at=?
+                        WHERE space_no=?
+                    ''', (plate, record_id, _now_str(), chosen_space))
+                return record_id
 
     def _insert_closed_or_orphan_record(self, plate_number, plate_color, entry_time, exit_time, vehicle_type, settings=None):
         plate = _clean_text(plate_number).upper()
@@ -355,6 +530,13 @@ class DatabaseManager:
                     SET exit_time=?, duration_minutes=?, fee=?
                     WHERE id=?
                 ''', (exit_text, int(duration_minutes), float(fee), int(record_id)))
+                if cur.rowcount > 0:
+                    conn.execute('''
+                        UPDATE parking_spaces
+                        SET status='free', plate_number='', record_id=NULL, updated_at=?
+                        WHERE record_id=? AND status='occupied'
+                    ''', (_now_str(), int(record_id)))
+                    _sync_reserved_spaces(conn)
                 return cur.rowcount > 0
 
     def count_in_park(self):
@@ -375,9 +557,9 @@ class DatabaseManager:
             if keyword:
                 like = f'%{keyword}%'
                 rows = conn.execute('''
-                    SELECT * FROM parking_records WHERE plate_number LIKE ?
+                    SELECT * FROM parking_records WHERE plate_number LIKE ? OR space_no LIKE ?
                     ORDER BY id DESC
-                ''', (like,)).fetchall()
+                ''', (like, like)).fetchall()
             else:
                 rows = conn.execute('SELECT * FROM parking_records ORDER BY id DESC').fetchall()
             return [dict(r) for r in rows]
@@ -401,6 +583,13 @@ class DatabaseManager:
         with closing(self._connect()) as conn:
             with conn:
                 cur = conn.execute(f'DELETE FROM parking_records WHERE id IN ({placeholders})', ids)
+                # 同步释放这些记录绑定的占用中车位，避免残留僵尸占用
+                conn.execute(f'''
+                    UPDATE parking_spaces
+                    SET status='free', plate_number='', record_id=NULL, updated_at=?
+                    WHERE record_id IN ({placeholders}) AND status='occupied'
+                ''', [_now_str()] + ids)
+                _sync_reserved_spaces(conn)
                 return cur.rowcount
 
     def update_record(self, record_id, fields_dict):
@@ -473,6 +662,36 @@ class DatabaseManager:
                     SET plate_color=?, entry_time=?, exit_time=?, vehicle_type=?, duration_minutes=?, fee=?
                     WHERE id=?
                 ''', (color, entry_text, exit_text, vtype, duration_min, float(fee), int(record_id)))
+                # 同步维护车位占用状态：补填外出时间->释放车位；清空外出时间->重新绑定原车位
+                row_after = conn.execute('SELECT space_no FROM parking_records WHERE id=?', (int(record_id),)).fetchone()
+                sp_no = (row_after['space_no'] or '') if row_after else ''
+                if exit_text is not None:
+                    conn.execute('''
+                        UPDATE parking_spaces
+                        SET status='free', plate_number='', record_id=NULL, updated_at=?
+                        WHERE record_id=? AND status='occupied'
+                    ''', (_now_str(), int(record_id)))
+                    _sync_reserved_spaces(conn)
+                elif entry_text is not None and sp_no:
+                    plate_now = rec.get('plate_number')
+                    sp = conn.execute('SELECT status, plate_number FROM parking_spaces WHERE space_no=?', (sp_no,)).fetchone()
+                    if sp:
+                        if sp['status'] == 'fault':
+                            raise ValueError(f'无法恢复为在场：原车位 {sp_no} 当前处于故障维护状态')
+                        if sp['status'] == 'occupied' and (sp['plate_number'] or '') != plate_now:
+                            raise ValueError(f'无法恢复为在场：原车位 {sp_no} 当前已被其他车辆 {sp["plate_number"]} 占用')
+                        if sp['status'] == 'reserved':
+                            bound = conn.execute(
+                                'SELECT 1 FROM registered_vehicles WHERE fixed_space_no=? AND plate_number=?',
+                                (sp_no, plate_now)
+                            ).fetchone()
+                            if not bound:
+                                raise ValueError(f'无法恢复为在场：车位 {sp_no} 是其他车辆的月租固定车位')
+                    conn.execute('''
+                        UPDATE parking_spaces
+                        SET status='occupied', plate_number=?, record_id=?, updated_at=?
+                        WHERE space_no=?
+                    ''', (plate_now, int(record_id), _now_str(), sp_no))
                 return cur.rowcount > 0
 
     def backup_database(self, backup_dir=None, keep=10):
@@ -525,6 +744,7 @@ class DatabaseManager:
             ''', (cutoff_text,)).fetchall()]
 
         count = 0
+        archived_ids = []
         with closing(self._connect()) as conn:
             with conn:
                 for r in rows:
@@ -541,8 +761,292 @@ class DatabaseManager:
                         SET exit_time=?, duration_minutes=?, fee=?
                         WHERE id=? AND (exit_time IS NULL OR exit_time='')
                     ''', (exit_text, duration_min, float(fee), r['id']))
-                    count += cur.rowcount
+                    if cur.rowcount:
+                        count += cur.rowcount
+                        archived_ids.append(int(r['id']))
+                if archived_ids:
+                    ph = ','.join('?' for _ in archived_ids)
+                    conn.execute(f'''
+                        UPDATE parking_spaces
+                        SET status='free', plate_number='', record_id=NULL, updated_at=?
+                        WHERE record_id IN ({ph}) AND status='occupied'
+                    ''', [_now_str()] + archived_ids)
+                    _sync_reserved_spaces(conn)
         return count
+
+    # ---------------- 车位与区域管理（P1） ----------------
+
+    @staticmethod
+    def _space_row_dict(row):
+        d = dict(row)
+        d['status_label'] = SPACE_STATUS_LABELS.get(d.get('status'), d.get('status') or '')
+        return d
+
+    def get_record_by_id(self, record_id):
+        with closing(self._connect()) as conn:
+            row = conn.execute('SELECT * FROM parking_records WHERE id=?', (int(record_id),)).fetchone()
+            return dict(row) if row else None
+
+    def list_zones(self):
+        with closing(self._connect()) as conn:
+            rows = conn.execute('SELECT * FROM parking_zones ORDER BY sort_order ASC').fetchall()
+            return [dict(r) for r in rows]
+
+    def get_zone_summary(self):
+        """各区域车位统计与状态判定（空闲=可直接分配给普通临停；紧张阈值：空闲率<20%；已满：空闲=0）"""
+        with closing(self._connect()) as conn:
+            rows = conn.execute('''
+                SELECT z.id, z.code, z.floor, z.zone_name, z.capacity, z.sort_order,
+                       COUNT(s.id) AS actual_count,
+                       SUM(CASE WHEN s.status='free' THEN 1 ELSE 0 END) AS free_count,
+                       SUM(CASE WHEN s.status='occupied' THEN 1 ELSE 0 END) AS occupied_count,
+                       SUM(CASE WHEN s.status='reserved' THEN 1 ELSE 0 END) AS reserved_count,
+                       SUM(CASE WHEN s.status='fault' THEN 1 ELSE 0 END) AS fault_count
+                FROM parking_zones z
+                LEFT JOIN parking_spaces s ON s.zone_id = z.id
+                GROUP BY z.id
+                ORDER BY z.sort_order ASC, z.code ASC
+            ''').fetchall()
+        result = []
+        for r in rows:
+            d = dict(r)
+            cap = max(0, int(d['capacity'] or 0))
+            free_cnt = int(d['free_count'] or 0)
+            occ_cnt = int(d['occupied_count'] or 0)
+            d['capacity'] = cap
+            d['free_count'] = free_cnt
+            d['occupied_count'] = occ_cnt
+            d['reserved_count'] = int(d['reserved_count'] or 0)
+            d['fault_count'] = int(d['fault_count'] or 0)
+            d['available_count'] = free_cnt
+            d['usage_rate'] = round(occ_cnt / cap * 100, 1) if cap > 0 else 0.0
+            if free_cnt == 0:
+                d['level'] = '已满'
+            elif cap > 0 and free_cnt / cap < 0.2:
+                d['level'] = '紧张'
+            else:
+                d['level'] = '充足'
+            result.append(d)
+        return result
+
+    def get_overall_space_summary(self):
+        zones = self.get_zone_summary()
+        total_cap = sum(z['capacity'] for z in zones)
+        total_occ = sum(z['occupied_count'] for z in zones)
+        total_free = sum(z['free_count'] for z in zones)
+        total_res = sum(z['reserved_count'] for z in zones)
+        total_fault = sum(z['fault_count'] for z in zones)
+        return {
+            'total_capacity': total_cap,
+            'occupied_count': total_occ,
+            'free_count': total_free,
+            'reserved_count': total_res,
+            'fault_count': total_fault,
+            'available_count': total_free,
+            'in_park_count': self.count_in_park(),
+            'usage_rate': round(total_occ / total_cap * 100, 1) if total_cap > 0 else 0.0,
+        }
+
+    def get_total_space_capacity(self):
+        with closing(self._connect()) as conn:
+            row = conn.execute('SELECT COALESCE(SUM(capacity), 0) FROM parking_zones').fetchone()
+            return int(row[0] or 0)
+
+    def count_free_spaces(self):
+        with closing(self._connect()) as conn:
+            row = conn.execute("SELECT COUNT(*) FROM parking_spaces WHERE status='free'").fetchone()
+            return int(row[0] or 0)
+
+    def has_usable_fixed_space(self, plate_number):
+        plate = _clean_text(plate_number).upper()
+        if not plate:
+            return False
+        with closing(self._connect()) as conn:
+            row = conn.execute('''
+                SELECT s.status FROM parking_spaces s
+                JOIN registered_vehicles r ON r.fixed_space_no = s.space_no
+                WHERE r.plate_number=? AND s.status IN ('free', 'reserved')
+            ''', (plate,)).fetchone()
+            return row is not None
+
+    def get_space(self, space_no):
+        space_no = _clean_text(space_no).upper()
+        with closing(self._connect()) as conn:
+            row = conn.execute('''
+                SELECT s.*, z.code AS zone_code, z.floor, z.zone_name
+                FROM parking_spaces s JOIN parking_zones z ON z.id = s.zone_id
+                WHERE s.space_no=?
+            ''', (space_no,)).fetchone()
+            return self._space_row_dict(row) if row else None
+
+    def list_spaces(self, zone_code=None, floor=None, status=None):
+        clauses, params = [], []
+        if _clean_text(zone_code):
+            clauses.append('z.code=?')
+            params.append(_clean_text(zone_code).upper())
+        if _clean_text(floor):
+            clauses.append('z.floor=?')
+            params.append(_clean_text(floor).upper())
+        if _clean_text(status):
+            clauses.append('s.status=?')
+            params.append(_clean_text(status))
+        where = ('WHERE ' + ' AND '.join(clauses)) if clauses else ''
+        with closing(self._connect()) as conn:
+            rows = conn.execute(f'''
+                SELECT s.*, z.code AS zone_code, z.floor, z.zone_name
+                FROM parking_spaces s JOIN parking_zones z ON z.id = s.zone_id
+                {where}
+                ORDER BY z.sort_order ASC, s.space_no ASC
+            ''', params).fetchall()
+            return [self._space_row_dict(r) for r in rows]
+
+    def find_space_for_plate(self, plate_number):
+        plate = _clean_text(plate_number).upper()
+        with closing(self._connect()) as conn:
+            row = conn.execute('''
+                SELECT s.*, z.code AS zone_code, z.floor, z.zone_name
+                FROM parking_spaces s JOIN parking_zones z ON z.id = s.zone_id
+                WHERE s.plate_number=? AND s.status='occupied'
+                ORDER BY (CASE WHEN s.record_id IS NOT NULL AND s.record_id > 0 THEN 0 ELSE 1 END), s.updated_at DESC
+                LIMIT 1
+            ''', (plate,)).fetchone()
+            return self._space_row_dict(row) if row else None
+
+    def occupy_space_manually(self, space_no, plate_number='模拟车辆'):
+        """手动模拟某车位被占用（record_id=-1 标记为模拟占用，不产生计费出入记录）"""
+        space_no = _clean_text(space_no).upper()
+        plate = _clean_text(plate_number) or '模拟车辆'
+        with closing(self._connect()) as conn:
+            with conn:
+                row = conn.execute('SELECT * FROM parking_spaces WHERE space_no=?', (space_no,)).fetchone()
+                if not row:
+                    raise ValueError(f'车位 {space_no} 不存在')
+                if row['status'] == 'fault':
+                    raise ValueError(f'车位 {space_no} 处于故障维护状态，不可占用')
+                if row['status'] == 'reserved':
+                    raise ValueError(f'车位 {space_no} 为月租预留固定车位，不可被普通临停占用')
+                if row['status'] == 'occupied' and (row['plate_number'] or '') != plate:
+                    raise ValueError(f'车位 {space_no} 已被车辆 {row["plate_number"]} 占用')
+                conn.execute('''
+                    UPDATE parking_spaces
+                    SET status='occupied', plate_number=?, record_id=-1, updated_at=?
+                    WHERE space_no=?
+                ''', (plate, _now_str(), space_no))
+                return True
+
+    def release_space_manually(self, space_no):
+        space_no = _clean_text(space_no).upper()
+        with closing(self._connect()) as conn:
+            with conn:
+                cur = conn.execute('''
+                    UPDATE parking_spaces
+                    SET status='free', plate_number='', record_id=NULL, updated_at=?
+                    WHERE space_no=?
+                ''', (_now_str(), space_no))
+                if cur.rowcount == 0:
+                    raise ValueError(f'车位 {space_no} 不存在')
+                _sync_reserved_spaces(conn)
+                return True
+
+    def set_space_fault(self, space_no, fault=True):
+        space_no = _clean_text(space_no).upper()
+        with closing(self._connect()) as conn:
+            with conn:
+                row = conn.execute('SELECT status, plate_number FROM parking_spaces WHERE space_no=?', (space_no,)).fetchone()
+                if not row:
+                    raise ValueError(f'车位 {space_no} 不存在')
+                if fault and row['status'] == 'occupied':
+                    raise ValueError(f'车位 {space_no} 当前有车辆占用，不能设为故障')
+                target_status = 'fault' if fault else 'free'
+                conn.execute('''
+                    UPDATE parking_spaces
+                    SET status=?, plate_number='', record_id=NULL, updated_at=?
+                    WHERE space_no=?
+                ''', (target_status, _now_str(), space_no))
+                _sync_reserved_spaces(conn)
+                return True
+
+    def set_zone_capacity(self, zone_code, new_capacity):
+        zone_code = _clean_text(zone_code).upper()
+        new_capacity = int(new_capacity)
+        if new_capacity < 1:
+            raise ValueError('区域容量必须大于等于 1')
+        with closing(self._connect()) as conn:
+            with conn:
+                z = conn.execute('SELECT id, capacity FROM parking_zones WHERE code=?', (zone_code,)).fetchone()
+                if not z:
+                    raise ValueError(f'区域 {zone_code} 不存在')
+                spaces = conn.execute(
+                    'SELECT space_no, status FROM parking_spaces WHERE zone_id=? ORDER BY space_no ASC',
+                    (z['id'],)
+                ).fetchall()
+                if len(spaces) > new_capacity:
+                    to_remove = spaces[new_capacity:]
+                    bad = [s['space_no'] for s in to_remove if s['status'] != 'free']
+                    if bad:
+                        raise ValueError(f'缩减范围内存在非空闲车位（如 {bad[0]}），无法缩减容量')
+                    ph = ','.join('?' for _ in to_remove)
+                    conn.execute(
+                        f"DELETE FROM parking_spaces WHERE space_no IN ({ph})",
+                        [s['space_no'] for s in to_remove]
+                    )
+                elif len(spaces) < new_capacity:
+                    for i in range(len(spaces) + 1, new_capacity + 1):
+                        space_no = f'{zone_code}-{i:03d}'
+                        conn.execute('''
+                            INSERT OR IGNORE INTO parking_spaces
+                            (space_no, zone_id, status, plate_number, record_id, updated_at)
+                            VALUES (?, ?, 'free', '', NULL, ?)
+                        ''', (space_no, z['id'], _now_str()))
+                conn.execute('UPDATE parking_zones SET capacity=? WHERE id=?', (new_capacity, z['id']))
+                _sync_reserved_spaces(conn)
+                return True
+
+    def reconcile_spaces(self):
+        """将车位表与未闭合出入记录对齐（清理孤儿占用、补绑记录车位），返回统计 dict"""
+        with closing(self._connect()) as conn:
+            with conn:
+                open_rows = [dict(r) for r in conn.execute('''
+                    SELECT id, plate_number, space_no FROM parking_records
+                    WHERE entry_time IS NOT NULL AND entry_time != ''
+                          AND (exit_time IS NULL OR exit_time='')
+                    ORDER BY id ASC
+                ''').fetchall()]
+                open_ids = {r['id'] for r in open_rows}
+                expected = {}
+                for r in open_rows:
+                    sp_no = _clean_text(r['space_no']).upper()
+                    if sp_no and sp_no not in expected:
+                        sp = conn.execute('SELECT space_no FROM parking_spaces WHERE space_no=?', (sp_no,)).fetchone()
+                        if sp:
+                            expected[sp_no] = r
+
+                released = 0
+                now_t = _now_str()
+                occupied_rows = conn.execute(
+                    "SELECT space_no, record_id FROM parking_spaces WHERE status='occupied' AND record_id IS NOT NULL AND record_id != -1"
+                ).fetchall()
+                for row in occupied_rows:
+                    exp = expected.get(row['space_no'])
+                    if exp is None or exp['id'] != row['record_id']:
+                        conn.execute('''
+                            UPDATE parking_spaces
+                            SET status='free', plate_number='', record_id=NULL, updated_at=?
+                            WHERE space_no=?
+                        ''', (now_t, row['space_no']))
+                        released += 1
+
+                bound = 0
+                for sp_no, rec in expected.items():
+                    cur = conn.execute('''
+                        UPDATE parking_spaces
+                        SET status='occupied', plate_number=?, record_id=?, updated_at=?
+                        WHERE space_no=? AND (status != 'occupied' OR record_id IS NULL OR record_id != ?)
+                    ''', (rec['plate_number'], rec['id'], now_t, sp_no, rec['id']))
+                    if cur.rowcount:
+                        bound += cur.rowcount
+                _sync_reserved_spaces(conn)
+                return {'released': released, 'bound': bound, 'open_records': len(open_ids)}
 
     def today_summary(self):
         today = datetime.datetime.now().strftime('%Y-%m-%d')
@@ -597,6 +1101,7 @@ class DatabaseManager:
                     '照片路径': r.get('photo_path') or '',
                     '登记日期': r.get('register_date') or '',
                     '截止日期': r.get('expire_date') or '',
+                    '固定车位': r.get('fixed_space_no') or '',
                     '业主姓名': r.get('owner_name') or '',
                     '业主电话': r.get('owner_phone') or '',
                     '业主地址': r.get('owner_address') or '',
@@ -615,6 +1120,7 @@ class DatabaseManager:
                 '进入时间': r.get('entry_time') or '',
                 '外出时间': r.get('exit_time') or '',
                 '车辆类型': r.get('vehicle_type') or '',
+                '车位号': r.get('space_no') or '',
                 '停车时长(分)': int(duration) if duration is not None and not pd.isna(duration) else '',
                 '费用': f'{float(fee or 0):.0f}' if fee is not None else '0',
             })
@@ -701,7 +1207,7 @@ class DatabaseManager:
                 if entry_raw and exit_raw:
                     self._insert_closed_or_orphan_record(plate, color, entry_raw, exit_raw, vtype, settings)
                 elif entry_raw:
-                    rec_id = self.create_entry(plate, color, entry_raw, vtype)
+                    rec_id = self.create_entry(plate, color, entry_raw, vtype, allocate_space=False)
                     open_entries.setdefault(plate, []).append((entry_raw, rec_id))
                 elif exit_raw:
                     candidates = [(t, rid) for t, rid in open_entries.get(plate, []) if t <= exit_raw]

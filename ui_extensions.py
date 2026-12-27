@@ -122,7 +122,15 @@ class StatsPage(QWidget):
         settings = self.settings_mgr.settings
         total_spaces = int(settings.get('total_spaces', 1000))
         in_park = self.db.count_in_park()
-        remaining = max(0, total_spaces - in_park)
+        zone_total = self.db.get_total_space_capacity()
+        if zone_total > 0:
+            total_spaces = min(total_spaces, zone_total) if total_spaces > 0 else zone_total
+            remaining = self.db.count_free_spaces()
+            self.card_labels['remaining_spaces'].setToolTip(
+                f'物理可分配空闲车位：{remaining} / {zone_total}\n（月租预留车位及故障车位不计入临停空闲车位）'
+            )
+        else:
+            remaining = max(0, total_spaces - in_park)
         summary = self.db.today_summary()
 
         self.card_labels['in_park'].setText(str(in_park))

@@ -221,7 +221,7 @@ class P0MainWindowUITests(unittest.TestCase):
         self.assertEqual(t.rowCount(), 1)
         self.assertEqual(t.item(0, 0).text(), '1')  # 连续序号
         self.assertEqual(t.item(0, 2).text(), '绿色')
-        self.assertEqual(t.item(0, 6).text(), '王五')
+        self.assertEqual(t.item(0, self.m.DM_OWNER).text(), '王五')
 
     def test_entry_invalid_plate_rejected(self):
         p = self.win.info_entry_page
@@ -280,9 +280,9 @@ class P0MainWindowUITests(unittest.TestCase):
         self.assertEqual(t.item(0, 0).text(), '1')
 
         t.item(0, 2).setText('绿色')
-        t.item(0, 6).setText('张三')
-        t.item(0, 7).setText('13800138000')
-        t.item(0, 8).setText('怀化市')
+        t.item(0, self.m.DM_OWNER).setText('张三')
+        t.item(0, self.m.DM_PHONE).setText('13800138000')
+        t.item(0, self.m.DM_ADDR).setText('怀化市')
         t.item(0, 5).setText('2028-05-01')
         self.win.save_data_change()
 
@@ -373,7 +373,7 @@ class P0MainWindowUITests(unittest.TestCase):
         self.assertEqual(rec['duration_minutes'], 300)
         self.assertEqual(rec['fee'], 20.0)
         # 刷新后表格显示的时长与费用同步更新
-        self.assertEqual(t.item(target_row, 6).text(), '300')
+        self.assertEqual(t.item(target_row, self.m.RC_DUR).text(), '300')
 
         # 搜索过滤后，留空点搜索恢复全部
         self.win.rec_record_page.lineEdit.setText('湘F00001')

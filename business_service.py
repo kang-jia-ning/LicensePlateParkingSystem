@@ -24,6 +24,8 @@ class Decision:
     message: str = ''
     voice_text: str = ''
     open_record_id: int = None
+    space_no: str = ''
+    zone_name: str = ''
 
 
 class ParkingService:
@@ -86,23 +88,42 @@ class ParkingService:
                 # 兼容访问控制关闭时外来车辆可通行的旧策略
                 pass
 
-            # 满位拦截：已在场车辆不重复计入车位
+            # 满位拦截：已在场车辆不重复计入车位；同时校验物理空闲车位与容量上限
             existing_open = self.db.find_open_entry(plate)
-            if existing_open is None and self.db.count_in_park() >= total_spaces:
-                return base_decision(
-                    False, f'{plate}，车位已满，禁止入场',
-                    should_close_gate=True, message='停车场车位已满，禁止入场'
-                )
+            if existing_open is None:
+                zone_total_cap = self.db.get_total_space_capacity()
+                limit = min(max(1, total_spaces), zone_total_cap) if zone_total_cap > 0 else max(1, total_spaces)
+                in_park_cnt = self.db.count_in_park()
+                fixed_usable = self.db.has_usable_fixed_space(plate) if zone_total_cap > 0 else False
+                no_free_space = (zone_total_cap > 0 and self.db.count_free_spaces() == 0 and not fixed_usable)
+                if in_park_cnt >= limit or no_free_space:
+                    return base_decision(
+                        False, f'{plate}，车位已满，禁止入场',
+                        should_close_gate=True, message='停车场车位已满，禁止入场'
+                    )
 
+            sp_no = ''
+            zone_name = ''
             if existing_open is not None:
                 record_id = existing_open['id']
+                sp_no = existing_open.get('space_no') or ''
             else:
                 record_id = self.db.create_entry(plate, color, now, vehicle_type)
+                rec_new = self.db.get_record_by_id(record_id) if record_id else None
+                if rec_new and rec_new.get('space_no'):
+                    sp_no = rec_new['space_no']
+
+            if sp_no:
+                sp_info = self.db.get_space(sp_no)
+                if sp_info:
+                    zone_name = sp_info['zone_name']
+            msg = f'允许通行（车位 {sp_no}）' if sp_no else '允许通行'
 
             return base_decision(
                 True, f'{plate}，允许通行',
                 should_open_gate=True, record_updated=True,
-                open_record_id=record_id, message='允许通行'
+                open_record_id=record_id, message=msg,
+                space_no=sp_no, zone_name=zone_name,
             )
 
         # 外出模式
@@ -130,11 +151,18 @@ class ParkingService:
         note_text = f"（{'，'.join(notes)}）" if notes else ''
 
         self.db.close_entry(open_rec['id'], now, duration_min, fee)
+        exit_sp = open_rec.get('space_no') or ''
+        exit_zone = ''
+        if exit_sp:
+            sp_info = self.db.get_space(exit_sp)
+            if sp_info:
+                exit_zone = sp_info['zone_name']
         return base_decision(
             True, f'{plate}，停车时长{time_text}，消费{fee_text}',
             should_open_gate=True, is_exit=True,
             parking_duration_text=time_text, fee=fee,
             duration_minutes=duration_min, record_updated=True,
             open_record_id=open_rec['id'],
-            message=f'停车时长 {time_text}，费用 {fee_text}{note_text}'
+            message=f'停车时长 {time_text}，费用 {fee_text}{note_text}',
+            space_no=exit_sp, zone_name=exit_zone,
         )

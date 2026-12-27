@@ -60,10 +60,10 @@ from ui_extensions import (
 PLATE_COLOR_OPTIONS = ('蓝色', '绿色', '黄色', '白色', '黑色', '未知')
 REGISTERED_TABLE_HEADERS = [
     '序号', '车辆牌照', '车牌颜色', '车辆照片', '登记日期', '截止日期',
-    '业主姓名', '业主电话', '业主住址', '修改时间'
+    '固定车位', '业主姓名', '业主电话', '业主住址', '修改时间'
 ]
-DM_SEQ, DM_PLATE, DM_COLOR, DM_PHOTO, DM_START, DM_END, DM_OWNER, DM_PHONE, DM_ADDR, DM_UPDATED = range(10)
-RC_SEQ, RC_PLATE, RC_COLOR, RC_ENTRY, RC_EXIT, RC_TYPE, RC_DUR, RC_FEE = range(8)
+DM_SEQ, DM_PLATE, DM_COLOR, DM_PHOTO, DM_START, DM_END, DM_FIXED, DM_OWNER, DM_PHONE, DM_ADDR, DM_UPDATED = range(11)
+RC_SEQ, RC_PLATE, RC_COLOR, RC_ENTRY, RC_EXIT, RC_TYPE, RC_SPACE, RC_DUR, RC_FEE = range(9)
 EDITABLE_FLAGS = Qt.ItemIsSelectable | Qt.ItemIsEnabled | Qt.ItemIsEditable
 READONLY_FLAGS = Qt.ItemIsSelectable | Qt.ItemIsEnabled
 
@@ -314,6 +314,10 @@ class VehicleEditDialog(QDialog):
         form.addRow('登记日期', self.start_edit)
         form.addRow('截止日期', self.end_edit)
 
+        self.fixed_space_edit = QLineEdit(str(record.get('fixed_space_no') or ''))
+        self.fixed_space_edit.setPlaceholderText('如 B1-A-001，留空表示不绑定固定车位')
+        form.addRow('固定车位', self.fixed_space_edit)
+
         self.owner_edit = QLineEdit(str(record.get('owner_name') or ''))
         self.phone_edit = QLineEdit(str(record.get('owner_phone') or ''))
         self.addr_edit = QLineEdit(str(record.get('owner_address') or ''))
@@ -322,10 +326,9 @@ class VehicleEditDialog(QDialog):
         form.addRow('业主住址', self.addr_edit)
         layout.addLayout(form)
 
-        hint = QLabel('提示：如需绑定或修改固定车位号，请在表格“固定车位”列编辑后点“保存修改”。')
+        hint = QLabel('提示：固定车位绑定后，该车未在场时车位保留给本车使用（月租预留）；车牌号码不可直接修改。')
         hint.setStyleSheet('color: #666; font-size: 12px;')
         hint.setWordWrap(True)
-        hint.setText('提示：车牌号码不可直接修改；如需变更车牌，请新增录入正确车牌后再删除旧记录。')
         layout.addWidget(hint)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, parent=self)
@@ -340,6 +343,7 @@ class VehicleEditDialog(QDialog):
             '车牌颜色': self.color_combo.currentText().strip(),
             '登记日期': self.start_edit.date().toString('yyyy-MM-dd'),
             '截止日期': self.end_edit.date().toString('yyyy-MM-dd'),
+            '固定车位': self.fixed_space_edit.text().strip().upper(),
             '业主姓名': self.owner_edit.text().strip(),
             '业主电话': self.phone_edit.text().strip(),
             '业主地址': self.addr_edit.text().strip(),
@@ -692,6 +696,10 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
         udp = getattr(self, 'udp_server', None)
         if udp is not None:
+            if decision.access_granted and not decision.is_exit and decision.space_no:
+                self.statusBar().showMessage(
+                    f'已分配车位：{decision.space_no}（{decision.zone_name}）', 8000
+                )
             if decision.should_open_gate:
                 duration_arg = str(decision.duration_minutes) if decision.is_exit else ""
                 udp.open_gate(decision.plate_number, duration_arg)
@@ -945,6 +953,8 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         dm_t.setColumnWidth(DM_START, 100)
         dm_t.horizontalHeader().setSectionResizeMode(DM_END, QHeaderView.Fixed)
         dm_t.setColumnWidth(DM_END, 100)
+        dm_t.horizontalHeader().setSectionResizeMode(DM_FIXED, QHeaderView.Fixed)
+        dm_t.setColumnWidth(DM_FIXED, 95)
         dm_t.setEditTriggers(edit_triggers)
         dm_t.setSelectionBehavior(QAbstractItemView.SelectRows)
         dm_t.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -953,7 +963,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self.data_manage_page.changeBtn.setText('✏️ 编辑选中')
         self.data_manage_page.changeBtn.setToolTip('弹出编辑对话框修改当前选中车辆的完整资料')
         self.data_manage_page.saveBtn.setText('💾 保存修改')
-        self.data_manage_page.saveBtn.setToolTip('保存表格内直接编辑的颜色、日期、业主信息（双击单元格即可编辑）')
+        self.data_manage_page.saveBtn.setToolTip('保存表格内直接编辑的颜色、日期、固定车位、业主信息（双击单元格即可编辑）')
         self.setObjectName("MainWindow")
 
     def _setup_p0_toolbars(self):
@@ -1111,6 +1121,10 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                 item_type = QTableWidgetItem(str(row.get('车辆类型', '') or ''))
                 item_type.setFlags(EDITABLE_FLAGS)
 
+                item_space = QTableWidgetItem(str(row.get('车位号', '') or ''))
+                item_space.setFlags(READONLY_FLAGS)
+                item_space.setToolTip('入场时系统自动分配的车位号；出场后自动释放')
+
                 dur_val = row.get('停车时长(分)', '')
                 fee_val = row.get('费用', '')
                 item_dur = QTableWidgetItem('' if pd.isna(dur_val) else str(dur_val))
@@ -1119,7 +1133,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                     it.setFlags(READONLY_FLAGS)
                     it.setToolTip('由进入时间和外出时间自动计算，修改时间并保存后自动更新')
 
-                items = [item_seq, item_plate, item_color, item_entry, item_exit, item_type, item_dur, item_fee]
+                items = [item_seq, item_plate, item_color, item_entry, item_exit, item_type, item_space, item_dur, item_fee]
                 for col_idx, it in enumerate(items):
                     it.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
                     if col_idx in (RC_ENTRY, RC_EXIT):
@@ -1178,6 +1192,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
                 item_start = _edit_item(row.get('登记日期', ''), '格式：YYYY-MM-DD')
                 item_end = _edit_item(row.get('截止日期', ''), '格式：YYYY-MM-DD，需晚于登记日期')
+                item_fixed = _edit_item(row.get('固定车位', ''), '月租固定车位号（如 B1-A-001），留空不绑定；固定车位不会被其他车辆抢占')
                 item_owner = _edit_item(row.get('业主姓名', ''))
                 item_phone = _edit_item(row.get('业主电话', ''))
                 item_addr = _edit_item(row.get('业主地址', ''))
@@ -1186,7 +1201,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                 item_upd.setFlags(READONLY_FLAGS)
 
                 items = [item_seq, item_plate, item_color, item_pic, item_start, item_end,
-                         item_owner, item_phone, item_addr, item_upd]
+                         item_fixed, item_owner, item_phone, item_addr, item_upd]
                 for col_idx, it in enumerate(items):
                     if col_idx != DM_PHOTO or item_pic.text():
                         it.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
@@ -1315,6 +1330,9 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         if not self.is_camera_open:
             QMessageBox.about(self, '提示', '请先打开摄像头！')
             return
+        if self.cv_img is None:
+            QMessageBox.about(self, '提示', '摄像头尚未采集到画面，请稍候再拍照！')
+            return
         # 保存拍照时刻的照片
         self.org_photo_img = self.cv_img.copy()
 
@@ -1385,6 +1403,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         owner_name = page.ownerNameEdit.text().strip() if hasattr(page, 'ownerNameEdit') else ''
         owner_phone = page.ownerPhoneEdit.text().strip() if hasattr(page, 'ownerPhoneEdit') else ''
         owner_address = page.ownerAddressEdit.text().strip() if hasattr(page, 'ownerAddressEdit') else ''
+        fixed_space_no = page.fixedSpaceEdit.text().strip().upper() if hasattr(page, 'fixedSpaceEdit') else ''
 
         if not lisence:
             page.lineEdit_2.setStyleSheet('border: 2px solid #e74c3c;')
@@ -1429,6 +1448,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             '车牌颜色': plate_color_selected,
             '登记日期': start_date,
             '截止日期': end_date,
+            '固定车位': fixed_space_no,
             '业主姓名': owner_name,
             '业主电话': owner_phone,
             '业主地址': owner_address,
@@ -1443,8 +1463,12 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                     plate_number=lisence, plate_color=plate_color_selected,
                     photo_path=photo_path, register_date=start_date, expire_date=end_date,
                     owner_name=owner_name, owner_phone=owner_phone, owner_address=owner_address,
+                    fixed_space_no=fixed_space_no,
                 )
                 action_text = '登记'
+        except ValueError as e:
+            QMessageBox.warning(self, '保存失败', str(e))
+            return
         except Exception as e:
             logger.exception(f"保存登记信息失败: {e}")
             QMessageBox.critical(self, '保存失败', f'写入数据库失败：{e}')
@@ -2028,6 +2052,8 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             page.ownerNameEdit.clear()
             page.ownerPhoneEdit.clear()
             page.ownerAddressEdit.clear()
+        if hasattr(page, 'fixedSpaceEdit'):
+            page.fixedSpaceEdit.clear()
         page.plateColorComboBox.setCurrentIndex(0)
         today = QDate.currentDate()
         try:
@@ -2454,6 +2480,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                     '车牌颜色': color,
                     '登记日期': start_d,
                     '截止日期': end_d,
+                    '固定车位': self._cell_text(table, r, DM_FIXED).upper(),
                     '业主姓名': self._cell_text(table, r, DM_OWNER),
                     '业主电话': self._cell_text(table, r, DM_PHONE),
                     '业主地址': self._cell_text(table, r, DM_ADDR),
@@ -2470,7 +2497,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                 detail += f'\n……另有 {len(errors) - 5} 行错误'
             QMessageBox.warning(self, '部分保存失败', f'成功保存 {saved} 行，{len(errors)} 行未保存：\n\n{detail}')
         else:
-            QMessageBox.about(self, '保存成功', f'已将 {saved} 行车辆资料（颜色、日期、业主信息）全部保存到数据库。')
+            QMessageBox.about(self, '保存成功', f'已将 {saved} 行车辆资料（颜色、日期、固定车位、业主信息）全部保存到数据库。')
 
     def change_data(self):
         """弹出编辑对话框修改当前选中的一辆车辆完整资料"""
