@@ -6,7 +6,7 @@
 """
 
 import os
-from PyQt5 import uic
+from PyQt6 import uic
 
 def convert_ui_files():
     # 确保我们在正确的目录中
