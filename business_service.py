@@ -113,26 +113,21 @@ class ParkingService:
                 message='未找到该车进入记录！'
             )
 
-        if access_control:
-            if not is_registered and not allow_unregistered:
-                return base_decision(
-                    False, f'{plate}禁行', is_exit=True,
-                    open_record_id=open_rec['id'],
-                    message='未登记车辆禁止出场'
-                )
-            if is_registered and remaining_days <= 0:
-                return base_decision(
-                    False, f'{plate}禁行', is_exit=True,
-                    open_record_id=open_rec['id'],
-                    message='登记已过期的车辆禁止出场'
-                )
-
+        # 出场规则（P0 修正）：已经在场内的车辆一律允许出场开闸，不再因“未登记/权限中途关闭/登记过期”锁死在闸内。
+        # 白名单权限与有效期校验只作用于入场；出场正常计费闭合，并在消息里注明特殊身份状态便于收费员人工处理。
         entry_time_str = open_rec.get('entry_time')
         entry_dt = datetime.datetime.strptime(entry_time_str, '%Y-%m-%d %H:%M:%S')
         duration_min = max(0, int((now - entry_dt).total_seconds() // 60))
         hours, minutes, fee = calculate_parking_fee(entry_dt, now, settings)
         time_text = f'{hours}小时{minutes}分'
         fee_text = f'{fee:g} 元'
+
+        notes = []
+        if not is_registered:
+            notes.append('未登记车辆按临时车结算')
+        elif remaining_days <= 0:
+            notes.append('登记已到期按临时车结算')
+        note_text = f"（{'，'.join(notes)}）" if notes else ''
 
         self.db.close_entry(open_rec['id'], now, duration_min, fee)
         return base_decision(
@@ -141,5 +136,5 @@ class ParkingService:
             parking_duration_text=time_text, fee=fee,
             duration_minutes=duration_min, record_updated=True,
             open_record_id=open_rec['id'],
-            message=f'停车时长 {time_text}，费用 {fee_text}'
+            message=f'停车时长 {time_text}，费用 {fee_text}{note_text}'
         )

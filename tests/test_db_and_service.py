@@ -91,11 +91,12 @@ class ParkingServiceTestCase(unittest.TestCase):
         self.assertTrue(d2.access_granted)
         self.assertEqual(d2.vehicle_type, '外来车辆')
 
-        # 外来车辆在未开启外来权限时外出被拒且不闭合记录
+        # P0 规则修正：外来车辆进场后即便关闭外来权限也必须允许出场（不锁死在闸内），并闭合记录计费
         self.settings_mgr.save({'allow_unregistered_entry': False})
         d3 = self.service.process_plate('苏X99999', '蓝色', False, now=self.t0 + datetime.timedelta(minutes=40))
-        self.assertFalse(d3.access_granted)
-        self.assertIsNotNone(self.db.find_open_entry('苏X99999'))
+        self.assertTrue(d3.access_granted)
+        self.assertTrue(d3.should_open_gate)
+        self.assertIsNone(self.db.find_open_entry('苏X99999'))
 
         # 过期车辆禁止入场
         self.register('沪X88888', expire='2026-06-10')

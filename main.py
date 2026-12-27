@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 from PyQt5.QtWidgets import QApplication , QMainWindow, QFileDialog, \
-    QMessageBox,QWidget,QHeaderView,QTableWidgetItem, QAbstractItemView, QStackedLayout,QDateEdit
+    QMessageBox,QWidget,QHeaderView,QTableWidgetItem, QAbstractItemView, QStackedLayout,QDateEdit, \
+    QDialog, QFormLayout, QDialogButtonBox, QLineEdit, QComboBox, QLabel, QVBoxLayout
 from PyQt5.QtCore import QCoreApplication, QTimer, Qt, QThread, pyqtSignal,QSize, QDate
-from PyQt5.QtGui import QIcon, QGuiApplication
+from PyQt5.QtGui import QIcon, QGuiApplication, QPixmap
 import sys
 import os
+import csv
 import socket
 import threading
 import json
@@ -46,13 +48,24 @@ from UIProgram.QssLoader import QSSLoader
 import threading
 
 from settings import SettingsManager
-from db_manager import DatabaseManager, RECORD_COLUMNS
+from db_manager import DatabaseManager, RECORD_COLUMNS, normalize_datetime_text, normalize_date_text
 from business_service import ParkingService
+from plate_validate import validate_plate, plate_reason
 from inference_worker import RecognitionThreadManager
 from voice import VoiceAnnouncer
 from ui_extensions import (
     StatsPage, SettingsPage, attach_whitelist_buttons, NAV_BTN_STYLE
 )
+
+PLATE_COLOR_OPTIONS = ('蓝色', '绿色', '黄色', '白色', '黑色', '未知')
+REGISTERED_TABLE_HEADERS = [
+    '序号', '车辆牌照', '车牌颜色', '车辆照片', '登记日期', '截止日期',
+    '业主姓名', '业主电话', '业主住址', '修改时间'
+]
+DM_SEQ, DM_PLATE, DM_COLOR, DM_PHOTO, DM_START, DM_END, DM_OWNER, DM_PHONE, DM_ADDR, DM_UPDATED = range(10)
+RC_SEQ, RC_PLATE, RC_COLOR, RC_ENTRY, RC_EXIT, RC_TYPE, RC_DUR, RC_FEE = range(8)
+EDITABLE_FLAGS = Qt.ItemIsSelectable | Qt.ItemIsEnabled | Qt.ItemIsEditable
+READONLY_FLAGS = Qt.ItemIsSelectable | Qt.ItemIsEnabled
 
 os.makedirs('logs', exist_ok=True)
 logger = logging.getLogger('parking')
@@ -258,6 +271,80 @@ class UDPServer(QObject):
     def stop_gate(self, plate_number=""):
         """发送停止闸门指令"""
         return self.send_command(Config.GATE_STOP_CMD, plate_number)
+
+class VehicleEditDialog(QDialog):
+    """车辆资料编辑对话框：一次修改单辆车的颜色、有效期与业主信息（车牌号只读展示）"""
+
+    def __init__(self, record, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"编辑车辆资料 - {record.get('plate_number', '')}")
+        self.setMinimumWidth(420)
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        form.setSpacing(10)
+
+        plate_label = QLabel(str(record.get('plate_number', '')))
+        font = QFont('Microsoft YaHei UI', 12)
+        font.setBold(True)
+        plate_label.setFont(font)
+        form.addRow('车牌号码（不可改）', plate_label)
+
+        self.color_combo = QComboBox()
+        self.color_combo.addItems(PLATE_COLOR_OPTIONS)
+        cur_color = str(record.get('plate_color') or '蓝色')
+        if cur_color not in PLATE_COLOR_OPTIONS:
+            self.color_combo.addItem(cur_color)
+        self.color_combo.setCurrentText(cur_color)
+        form.addRow('车牌颜色', self.color_combo)
+
+        def make_date_edit(text, fallback):
+            de = QDateEdit()
+            de.setCalendarPopup(True)
+            de.setDisplayFormat('yyyy-MM-dd')
+            try:
+                d = datetime.datetime.strptime(str(text or '').strip(), '%Y-%m-%d').date()
+                de.setDate(QDate(d.year, d.month, d.day))
+            except ValueError:
+                de.setDate(fallback)
+            return de
+
+        today = QDate.currentDate()
+        self.start_edit = make_date_edit(record.get('register_date'), today)
+        self.end_edit = make_date_edit(record.get('expire_date'), today.addYears(1))
+        form.addRow('登记日期', self.start_edit)
+        form.addRow('截止日期', self.end_edit)
+
+        self.owner_edit = QLineEdit(str(record.get('owner_name') or ''))
+        self.phone_edit = QLineEdit(str(record.get('owner_phone') or ''))
+        self.addr_edit = QLineEdit(str(record.get('owner_address') or ''))
+        form.addRow('业主姓名', self.owner_edit)
+        form.addRow('业主电话', self.phone_edit)
+        form.addRow('业主住址', self.addr_edit)
+        layout.addLayout(form)
+
+        hint = QLabel('提示：如需绑定或修改固定车位号，请在表格“固定车位”列编辑后点“保存修改”。')
+        hint.setStyleSheet('color: #666; font-size: 12px;')
+        hint.setWordWrap(True)
+        hint.setText('提示：车牌号码不可直接修改；如需变更车牌，请新增录入正确车牌后再删除旧记录。')
+        layout.addWidget(hint)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, parent=self)
+        buttons.button(QDialogButtonBox.Ok).setText('确定保存')
+        buttons.button(QDialogButtonBox.Cancel).setText('取消')
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def values(self):
+        return {
+            '车牌颜色': self.color_combo.currentText().strip(),
+            '登记日期': self.start_edit.date().toString('yyyy-MM-dd'),
+            '截止日期': self.end_edit.date().toString('yyyy-MM-dd'),
+            '业主姓名': self.owner_edit.text().strip(),
+            '业主电话': self.phone_edit.text().strip(),
+            '业主地址': self.addr_edit.text().strip(),
+        }
+
 
 class MainWindow(QMainWindow,Ui_MainWindow):
     def __init__(self, parent=None):
@@ -803,6 +890,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
         self._setup_tables()
         attach_whitelist_buttons(self.db, self.data_manage_page, on_changed=self._reload_data_caches)
+        self._setup_p0_toolbars()
 
         # 应用默认算法偏好（默认 3 = YOLO-OBB）
         default_alg_idx = int(self.settings_mgr.settings.get('default_algorithm_index', 3))
@@ -825,31 +913,106 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         return btn
 
     def _setup_tables(self):
-        """表格样式与列设置（修复原先位于 time_show_fun 中不可达的初始化代码）"""
-        self.rec_record_page.tableWidget.setColumnCount(len(RECORD_COLUMNS))
-        self.rec_record_page.tableWidget.setHorizontalHeaderLabels(RECORD_COLUMNS)
-        self.rec_record_page.tableWidget.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
-        self.rec_record_page.tableWidget.verticalHeader().setDefaultSectionSize(60)
-        self.rec_record_page.tableWidget.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.rec_record_page.tableWidget.horizontalHeader().setSectionResizeMode(0, QHeaderView.Interactive)
-        self.rec_record_page.tableWidget.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.rec_record_page.tableWidget.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.rec_record_page.tableWidget.verticalHeader().setVisible(False)
-        self.rec_record_page.tableWidget.setAlternatingRowColors(True)
+        """表格样式与列设置（支持双击/按键编辑允许列，整行选中）"""
+        edit_triggers = QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
 
-        self.data_manage_page.tableWidget.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
-        self.data_manage_page.tableWidget.verticalHeader().setDefaultSectionSize(100)
-        self.data_manage_page.tableWidget.setColumnWidth(0, 60)
-        self.data_manage_page.tableWidget.setColumnWidth(1, 120)
-        self.data_manage_page.tableWidget.setColumnWidth(2, 80)
-        self.data_manage_page.tableWidget.setColumnWidth(3, 150)
-        self.data_manage_page.tableWidget.setColumnWidth(4, 130)
-        self.data_manage_page.tableWidget.setColumnWidth(5, 130)
-        self.data_manage_page.tableWidget.setColumnWidth(9, 150)
-        self.data_manage_page.tableWidget.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.data_manage_page.tableWidget.verticalHeader().setVisible(False)
-        self.data_manage_page.tableWidget.setAlternatingRowColors(True)
+        rec_t = self.rec_record_page.tableWidget
+        rec_t.setColumnCount(len(RECORD_COLUMNS))
+        rec_t.setHorizontalHeaderLabels(RECORD_COLUMNS)
+        rec_t.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
+        rec_t.verticalHeader().setDefaultSectionSize(42)
+        rec_t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        rec_t.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        rec_t.setEditTriggers(edit_triggers)
+        rec_t.setSelectionBehavior(QAbstractItemView.SelectRows)
+        rec_t.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        rec_t.verticalHeader().setVisible(False)
+        rec_t.setAlternatingRowColors(True)
+        self.rec_record_page.saveBtn.setText('💾 保存修改')
+        self.rec_record_page.saveBtn.setToolTip('保存表格中修改的颜色与进出时间，并自动重算停车时长和费用')
+
+        dm_t = self.data_manage_page.tableWidget
+        dm_t.setColumnCount(len(REGISTERED_TABLE_HEADERS))
+        dm_t.setHorizontalHeaderLabels(REGISTERED_TABLE_HEADERS)
+        dm_t.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
+        dm_t.verticalHeader().setDefaultSectionSize(96)
+        dm_t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        dm_t.horizontalHeader().setSectionResizeMode(DM_SEQ, QHeaderView.Fixed)
+        dm_t.setColumnWidth(DM_SEQ, 56)
+        dm_t.horizontalHeader().setSectionResizeMode(DM_PHOTO, QHeaderView.Fixed)
+        dm_t.setColumnWidth(DM_PHOTO, 110)
+        dm_t.horizontalHeader().setSectionResizeMode(DM_START, QHeaderView.Fixed)
+        dm_t.setColumnWidth(DM_START, 100)
+        dm_t.horizontalHeader().setSectionResizeMode(DM_END, QHeaderView.Fixed)
+        dm_t.setColumnWidth(DM_END, 100)
+        dm_t.setEditTriggers(edit_triggers)
+        dm_t.setSelectionBehavior(QAbstractItemView.SelectRows)
+        dm_t.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        dm_t.verticalHeader().setVisible(False)
+        dm_t.setAlternatingRowColors(True)
+        self.data_manage_page.changeBtn.setText('✏️ 编辑选中')
+        self.data_manage_page.changeBtn.setToolTip('弹出编辑对话框修改当前选中车辆的完整资料')
+        self.data_manage_page.saveBtn.setText('💾 保存修改')
+        self.data_manage_page.saveBtn.setToolTip('保存表格内直接编辑的颜色、日期、业主信息（双击单元格即可编辑）')
         self.setObjectName("MainWindow")
+
+    def _setup_p0_toolbars(self):
+        """第二行辅助工具栏：避免主按钮栏被塞入过多按钮导致挤压，提供明确操作提示与维护入口"""
+        from PyQt5.QtWidgets import QLabel, QCheckBox
+        btn_small_style = 'padding: 4px 10px; font-size: 12px;'
+
+        # 车辆管理第二行：把白名单导入/导出按钮移入第二行，并给出可编辑说明
+        dm_page = self.data_manage_page
+        dm_row2_widget = QWidget(dm_page.groupBox)
+        dm_row2_widget.setGeometry(30, 94, 851, 32)
+        from PyQt5.QtWidgets import QHBoxLayout
+        dm_row2 = QHBoxLayout(dm_row2_widget)
+        dm_row2.setContentsMargins(0, 0, 0, 0)
+        dm_row2.setSpacing(8)
+        # 把白名单导入/导出按钮移入第二行（移动位置而不改变其信号连接）
+        layout = dm_page.horizontalLayout_2
+        to_move = []
+        for i in range(layout.count()):
+            item = layout.itemAt(i)
+            w = item.widget() if item else None
+            if isinstance(w, QPushButton) and w.text() in ('导入白名单', '导出白名单', '下载导入模板'):
+                to_move.append(w)
+        for w in to_move:
+            layout.removeWidget(w)
+            w.setStyleSheet(btn_small_style)
+            dm_row2.addWidget(w)
+        dm_tip = QLabel('提示：双击单元格可直接改颜色/日期/业主信息，点“保存修改”生效；第1列序号仅作展示')
+        dm_tip.setStyleSheet('color: #666; font-size: 12px;')
+        dm_row2.addWidget(dm_tip, 1)
+        dm_page.tableWidget.setGeometry(30, 134, 851, 526)
+
+        # 出入记录第二行：仅看在场筛选、导出CSV、清理历史超时未出场记录
+        rec_page = self.rec_record_page
+        rec_row2_widget = QWidget(rec_page.groupBox)
+        rec_row2_widget.setGeometry(30, 94, 851, 32)
+        rec_row2 = QHBoxLayout(rec_row2_widget)
+        rec_row2.setContentsMargins(0, 0, 0, 0)
+        rec_row2.setSpacing(10)
+        self.only_in_park_check = QCheckBox('仅看在场车辆')
+        self.only_in_park_check.toggled.connect(self._on_only_in_park_toggled)
+        rec_row2.addWidget(self.only_in_park_check)
+        self.export_rec_btn = QPushButton('导出CSV')
+        self.export_rec_btn.setStyleSheet(btn_small_style)
+        self.export_rec_btn.clicked.connect(self.export_records_csv)
+        rec_row2.addWidget(self.export_rec_btn)
+        self.archive_stale_btn = QPushButton('清理超时未出场记录')
+        self.archive_stale_btn.setStyleSheet(btn_small_style)
+        self.archive_stale_btn.setToolTip('将超过24小时未出场的历史遗留记录补全出场时间归档（操作前自动备份数据库）')
+        self.archive_stale_btn.clicked.connect(self.archive_stale_records_ui)
+        rec_row2.addWidget(self.archive_stale_btn)
+        rec_tip = QLabel('提示：外出时间显示“在场中”表示车辆未出场，可双击改为时间；改时间后自动重算费用')
+        rec_tip.setStyleSheet('color: #666; font-size: 12px;')
+        rec_row2.addWidget(rec_tip, 1)
+        rec_page.tableWidget.setGeometry(30, 134, 851, 526)
+
+        # 回车快捷搜索 + 鼠标点击照片预览大图（双击照片列）
+        self.data_manage_page.lineEdit.returnPressed.connect(self.data_search)
+        self.rec_record_page.lineEdit.returnPressed.connect(self.record_search)
 
     def _on_settings_saved(self, old_settings, new_settings):
         self.access_control_enabled = new_settings['access_control_enabled']
@@ -881,14 +1044,10 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self.recognition_page.PiclineEdit.clear()
         self.recognition_page.show_label.clear()
 
-        self.clear_entry_show_info()
-        self.info_entry_page.PiclineEdit.clear()
-        self.info_entry_page.show_label.clear()
-
         if index == 0:
             self.pre_lisence = None
-        if index == 1:
-            self.org_photo_img = None
+        # 录入页草稿（车牌、照片缓存、车主信息、日期）切页时保留，仅在保存成功后统一清空，
+        # 杜绝“切回来看到旧车牌号但照片已被清掉”的不一致状态。
 
         self._reload_data_caches()
         if index == 5:
@@ -914,140 +1073,130 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                 btn.setStyleSheet("background-color: lightgray")
 
     def Records_tabel_info_show(self, pd_dada):
-        # 删除表格所有行
-        self.rec_record_page.tableWidget.setColumnCount(len(RECORD_COLUMNS))
-        self.rec_record_page.tableWidget.setHorizontalHeaderLabels(RECORD_COLUMNS)
-        self.rec_record_page.tableWidget.setRowCount(0)
-        self.rec_record_page.tableWidget.clearContents()
+        """填充出入记录表：第0列显示连续序号（真实记录ID存UserRole），颜色与时间可编辑"""
+        table = self.rec_record_page.tableWidget
+        table.blockSignals(True)
+        try:
+            table.setColumnCount(len(RECORD_COLUMNS))
+            table.setHorizontalHeaderLabels(RECORD_COLUMNS)
+            table.setRowCount(0)
+            table.clearContents()
 
-        for index, row in pd_dada.iterrows():
-            row_count = self.rec_record_page.tableWidget.rowCount()  # 返回当前行数(尾部)
-            self.rec_record_page.tableWidget.insertRow(row_count)  # 尾部插入一行
+            for seq, (_, row) in enumerate(pd_dada.iterrows(), start=1):
+                row_count = table.rowCount()
+                table.insertRow(row_count)
+                real_id = int(row['序号'])
 
-            item_num = QTableWidgetItem(str(row['序号']))  # 序号
-            item_num.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)  # 设置文本居中
-            item_num.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)  # 设置不可编辑
+                item_seq = QTableWidgetItem(str(seq))
+                item_seq.setData(Qt.UserRole, real_id)
+                item_seq.setFlags(READONLY_FLAGS)
 
-            item_name = QTableWidgetItem(row["车辆牌照"])
-            item_name.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)  # 设置文本居中
-            item_name.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)  # 设置不可编辑
+                item_plate = QTableWidgetItem(str(row.get('车辆牌照', '') or ''))
+                item_plate.setFlags(READONLY_FLAGS)
 
-            # 车牌颜色显示
-            plate_color = row.get('车牌颜色', '未知') if '车牌颜色' in row else '未知'
-            item_color = QTableWidgetItem(str(plate_color))
-            item_color.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
-            item_color.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)  # 设置不可编辑
+                plate_color = row.get('车牌颜色', '未知') or '未知'
+                item_color = QTableWidgetItem(str(plate_color))
+                item_color.setFlags(EDITABLE_FLAGS)
 
-            item_entry_time = QTableWidgetItem(str(row['进入时间']))
-            item_entry_time.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
-            item_entry_time.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)  # 设置不可编辑
+                item_entry = QTableWidgetItem(str(row.get('进入时间', '') or ''))
+                item_entry.setFlags(EDITABLE_FLAGS)
 
-            item_out_time = QTableWidgetItem(str(row['外出时间']))
-            item_out_time.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)  # 设置文本居中
-            item_out_time.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)  # 设置不可编辑
+                exit_raw = row.get('外出时间', '')
+                is_open = exit_raw is None or (isinstance(exit_raw, float) and pd.isna(exit_raw)) or str(exit_raw).strip() in ('', 'None', 'nan')
+                item_exit = QTableWidgetItem('在场中' if is_open else str(exit_raw))
+                item_exit.setFlags(EDITABLE_FLAGS)
+                if is_open:
+                    item_exit.setToolTip('该车尚未出场；可双击填入外出时间（格式 YYYY-MM-DD HH:MM:SS），保存后计费')
 
-            item_type = QTableWidgetItem(row['车辆类型'])
-            item_type.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)  # 设置文本居中
-            item_type.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)  # 设置不可编辑
+                item_type = QTableWidgetItem(str(row.get('车辆类型', '') or ''))
+                item_type.setFlags(EDITABLE_FLAGS)
 
-            self.rec_record_page.tableWidget.setItem(row_count, 0, item_num)
-            self.rec_record_page.tableWidget.setItem(row_count, 1, item_name)
-            self.rec_record_page.tableWidget.setItem(row_count, 2, item_color)
-            self.rec_record_page.tableWidget.setItem(row_count, 3, item_entry_time)
-            self.rec_record_page.tableWidget.setItem(row_count, 4, item_out_time)
-            self.rec_record_page.tableWidget.setItem(row_count, 5, item_type)
-            dur_val = row.get('停车时长(分)', '')
-            fee_val = row.get('费用', '')
-            item_dur = QTableWidgetItem('' if pd.isna(dur_val) else str(dur_val))
-            item_fee = QTableWidgetItem('' if pd.isna(fee_val) else str(fee_val))
-            for it in (item_dur, item_fee):
-                it.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
-                it.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)
-            self.rec_record_page.tableWidget.setItem(row_count, 6, item_dur)
-            self.rec_record_page.tableWidget.setItem(row_count, 7, item_fee)
-            # self.rec_record_page.tableWidget.scrollToBottom()
+                dur_val = row.get('停车时长(分)', '')
+                fee_val = row.get('费用', '')
+                item_dur = QTableWidgetItem('' if pd.isna(dur_val) else str(dur_val))
+                item_fee = QTableWidgetItem('' if pd.isna(fee_val) else str(fee_val))
+                for it in (item_dur, item_fee):
+                    it.setFlags(READONLY_FLAGS)
+                    it.setToolTip('由进入时间和外出时间自动计算，修改时间并保存后自动更新')
+
+                items = [item_seq, item_plate, item_color, item_entry, item_exit, item_type, item_dur, item_fee]
+                for col_idx, it in enumerate(items):
+                    it.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
+                    if col_idx in (RC_ENTRY, RC_EXIT):
+                        f = it.font()
+                        f.setPointSize(10)
+                        it.setFont(f)
+                    table.setItem(row_count, col_idx, it)
+        finally:
+            table.blockSignals(False)
 
     def data_tabel_info_show(self, pd_data):
-        """
-        显示登记的数据库信息
-        :param csv_data:
-        :return:
-        """
-        # 清空表格所有行
-        self.data_manage_page.tableWidget.setRowCount(0)
-        self.data_manage_page.tableWidget.clearContents()   #清空表格内容，不含表头
+        """填充车辆登记表：连续序号+UserRole存真实ID，颜色/日期/业主信息均可编辑保存"""
+        table = self.data_manage_page.tableWidget
+        table.blockSignals(True)
+        try:
+            table.setColumnCount(len(REGISTERED_TABLE_HEADERS))
+            table.setHorizontalHeaderLabels(REGISTERED_TABLE_HEADERS)
+            table.setRowCount(0)
+            table.clearContents()
+            table.setIconSize(QSize(84, 84))
 
-        self.data_manage_page.tableWidget.setIconSize(QSize(120, 120))  # 设置图片大小
-        for index, row in pd_data.iterrows():
-            row_count = self.data_manage_page.tableWidget.rowCount()  # 返回当前行数(尾部)
-            self.data_manage_page.tableWidget.insertRow(row_count)  # 尾部插入一行
+            for seq, (_, row) in enumerate(pd_data.iterrows(), start=1):
+                row_count = table.rowCount()
+                table.insertRow(row_count)
+                real_id = int(row['序号'])
 
-            item_id = QTableWidgetItem(str(row['序号']))  # 序号
-            item_id.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)  # 设置文本居中
-            item_id.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)  # 设置不可编辑
+                item_seq = QTableWidgetItem(str(seq))
+                item_seq.setData(Qt.UserRole, real_id)
+                item_seq.setFlags(READONLY_FLAGS)
 
-            item_lisence = QTableWidgetItem(row['车辆牌照'])
-            item_lisence.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)  # 设置文本居中
-            item_lisence.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)  # 设置不可编辑
+                item_plate = QTableWidgetItem(str(row.get('车辆牌照', '') or ''))
+                item_plate.setFlags(READONLY_FLAGS)
 
-            # 车牌颜色显示
-            plate_color = row.get('车牌颜色', '未知') if '车牌颜色' in row else '未知'
-            item_color = QTableWidgetItem(str(plate_color))
-            item_color.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
-            item_color.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)  # 设置不可编辑
+                plate_color = row.get('车牌颜色', '未知') or '未知'
+                item_color = QTableWidgetItem(str(plate_color))
+                item_color.setFlags(EDITABLE_FLAGS)
+                item_color.setToolTip(f'可选：{"、".join(PLATE_COLOR_OPTIONS)}')
 
-            item_pic = QTableWidgetItem()
-            icon = QIcon(row['照片路径'])
-            item_pic.setIcon(QIcon(icon))
-            item_pic.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)  # 设置文本居中
-            item_pic.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)  # 设置不可编辑
+                photo_path = str(row.get('照片路径', '') or '')
+                item_pic = QTableWidgetItem('无照片' if not photo_path else '')
+                item_pic.setData(Qt.UserRole, photo_path)
+                if photo_path and os.path.exists(photo_path):
+                    item_pic.setIcon(QIcon(photo_path))
+                    item_pic.setToolTip(photo_path)
+                else:
+                    item_pic.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
+                    item_pic.setToolTip('未上传照片（录入时照片为选填）')
+                item_pic.setFlags(READONLY_FLAGS)
 
-            # 创建日期文本显示项（可编辑）
-            start_date = row['登记日期']
-            item_start_date = QTableWidgetItem(str(start_date))
-            item_start_date.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)  # 设置文本居中
-            item_start_date.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled | Qt.ItemIsEditable)  # 设置可编辑
-            # 设置较小的字体
-            font = item_start_date.font()
-            font.setFamily("Microsoft YaHei UI")
-            font.setPointSize(10)  # 小字体
-            item_start_date.setFont(font)
+                def _edit_item(val, tip=''):
+                    it = QTableWidgetItem('' if val is None else str(val))
+                    it.setFlags(EDITABLE_FLAGS)
+                    if tip:
+                        it.setToolTip(tip)
+                    return it
 
-            end_date = row['截止日期']
-            item_end_date = QTableWidgetItem(str(end_date))
-            item_end_date.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)  # 设置文本居中
-            item_end_date.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled | Qt.ItemIsEditable)  # 设置可编辑
-            # 设置较小的字体
-            font = item_end_date.font()
-            font.setFamily("Microsoft YaHei UI")
-            font.setPointSize(10)  # 小字体
-            item_end_date.setFont(font)
+                item_start = _edit_item(row.get('登记日期', ''), '格式：YYYY-MM-DD')
+                item_end = _edit_item(row.get('截止日期', ''), '格式：YYYY-MM-DD，需晚于登记日期')
+                item_owner = _edit_item(row.get('业主姓名', ''))
+                item_phone = _edit_item(row.get('业主电话', ''))
+                item_addr = _edit_item(row.get('业主地址', ''))
 
-            item_name = QTableWidgetItem(str(row['业主姓名']))
-            item_name.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)  # 设置文本居中
-            # item_name.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)  # 设置不可编辑
-            item_phonenum = QTableWidgetItem(str(row['业主电话']))
-            item_phonenum.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)  # 设置文本居中
-            # item_phonenum.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)  # 设置不可编辑
+                item_upd = QTableWidgetItem(str(row.get('修改时间', '') or ''))
+                item_upd.setFlags(READONLY_FLAGS)
 
-            item_address = QTableWidgetItem(str(row['业主地址']))
-            item_address.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)  # 设置文本居中
-            # item_address.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)  # 设置不可编辑
-
-            item_save_time = QTableWidgetItem(str(row['修改时间']))
-            item_save_time.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)  # 设置文本居中
-            item_save_time.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)  # 设置不可编辑
-
-            self.data_manage_page.tableWidget.setItem(row_count, 0, item_id)
-            self.data_manage_page.tableWidget.setItem(row_count, 1, item_lisence)
-            self.data_manage_page.tableWidget.setItem(row_count, 2, item_color)
-            self.data_manage_page.tableWidget.setItem(row_count, 3, item_pic)
-            self.data_manage_page.tableWidget.setItem(row_count, 4, item_start_date)
-            self.data_manage_page.tableWidget.setItem(row_count, 5, item_end_date)
-            self.data_manage_page.tableWidget.setItem(row_count, 6, item_name)
-            self.data_manage_page.tableWidget.setItem(row_count, 7, item_phonenum)
-            self.data_manage_page.tableWidget.setItem(row_count, 8, item_address)
-            self.data_manage_page.tableWidget.setItem(row_count, 9, item_save_time)
+                items = [item_seq, item_plate, item_color, item_pic, item_start, item_end,
+                         item_owner, item_phone, item_addr, item_upd]
+                for col_idx, it in enumerate(items):
+                    if col_idx != DM_PHOTO or item_pic.text():
+                        it.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
+                    if col_idx in (DM_START, DM_END, DM_UPDATED):
+                        f = it.font()
+                        f.setPointSize(10)
+                        it.setFont(f)
+                    table.setItem(row_count, col_idx, it)
+        finally:
+            table.blockSignals(False)
 
 
     def entry_open_img(self):
@@ -1191,8 +1340,8 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             crop_pix_img = tools.cvimg_to_qpiximg(resize_crop_area)
             self.info_entry_page.img_crop_label.setPixmap(crop_pix_img)
 
-        # 设置车牌号
-        self.info_entry_page.lineEdit_2.setText(self.res)
+        # 设置车牌号（识别失败时不写入字符串 None）
+        self.info_entry_page.lineEdit_2.setText(self.res or '')
         # 设置车牌颜色
         if hasattr(self, 'plate_color') and self.plate_color and self.plate_color != '未知':
             self.set_plate_color_combobox(self.plate_color)
@@ -1218,49 +1367,103 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self.clear_rec_show_info()
 
 
+    @staticmethod
+    def _qdate_edit_text(widget):
+        """QDateEdit 优先用 date().toString 获取标准 YYYY-MM-DD，避免显示格式差异"""
+        try:
+            return widget.date().toString('yyyy-MM-dd')
+        except Exception:
+            return widget.text().strip()
+
     def save_data(self):
-        """保存车辆登记信息到 SQLite 并保存车辆照片"""
-        lisence = self.info_entry_page.lineEdit_2.text().strip().upper()
-        start_date = self.info_entry_page.startdateEdit.text().strip()
-        end_date = self.info_entry_page.enddateEdit.text().strip()
-        plate_color_selected = self.info_entry_page.plateColorComboBox.currentText()
+        """保存车辆登记信息：照片选填、车牌格式校验、读取下拉框颜色、重复车牌确认后覆盖更新"""
+        page = self.info_entry_page
+        lisence = ''.join(page.lineEdit_2.text().split()).upper()
+        start_date = self._qdate_edit_text(page.startdateEdit)
+        end_date = self._qdate_edit_text(page.enddateEdit)
+        plate_color_selected = page.plateColorComboBox.currentText().strip()
+        owner_name = page.ownerNameEdit.text().strip() if hasattr(page, 'ownerNameEdit') else ''
+        owner_phone = page.ownerPhoneEdit.text().strip() if hasattr(page, 'ownerPhoneEdit') else ''
+        owner_address = page.ownerAddressEdit.text().strip() if hasattr(page, 'ownerAddressEdit') else ''
 
-        if self.org_photo_img is None:
-            QMessageBox.about(self, '提示', '图片未上传，请上传车辆图片！')
-            return
         if not lisence:
-            QMessageBox.about(self, '提示', '车牌号不能为空！')
+            page.lineEdit_2.setStyleSheet('border: 2px solid #e74c3c;')
+            QMessageBox.warning(self, '录入失败', '车牌号不能为空，请填写或先识别车牌！')
+            return
+        if not validate_plate(lisence):
+            page.lineEdit_2.setStyleSheet('border: 2px solid #e74c3c;')
+            QMessageBox.warning(self, '车牌格式不正确', f'车牌「{lisence}」不合法：{plate_reason(lisence)}\n请核对后重新输入。')
+            return
+        page.lineEdit_2.setStyleSheet('')
+
+        date1 = datetime.datetime.strptime(start_date, '%Y-%m-%d').date()
+        date2 = datetime.datetime.strptime(end_date, '%Y-%m-%d').date()
+        if date2 <= date1:
+            QMessageBox.warning(self, '日期有误', f'截止日期（{end_date}）必须晚于登记日期（{start_date}）！')
             return
 
-        try:
-            date1 = datetime.datetime.strptime(start_date, "%Y-%m-%d").date()
-            date2 = datetime.datetime.strptime(end_date, "%Y-%m-%d").date()
-        except ValueError:
-            QMessageBox.about(self, '提示', '日期格式错误，应为 YYYY-MM-DD！')
-            return
-        if (date2 - date1).days <= 0:
-            QMessageBox.about(self, '提示', '截止日期必须大于登记日期！')
-            return
+        # 先在内存编码照片（若有），确保编码成功后再动数据库，避免留下半截文件
+        photo_bytes = None
+        if self.org_photo_img is not None:
+            ok, buf = cv2.imencode('.jpg', self.org_photo_img)
+            if not ok:
+                QMessageBox.warning(self, '照片保存失败', '照片编码失败，请重新拍摄或选择图片。')
+                return
+            photo_bytes = buf.tobytes()
 
-        os.makedirs(Config.img_path, exist_ok=True)
-        photo_name = f"{lisence}.jpg"
-        photo_path = f"{Config.img_path}/{photo_name}"
-        try:
-            self.db.add_registered(
-                plate_number=lisence, plate_color=plate_color_selected,
-                photo_path=photo_path, register_date=start_date, expire_date=end_date,
+        existing = self.db.get_registered(lisence)
+        if existing:
+            reply = QMessageBox.question(
+                self, '车牌已存在',
+                f'车牌 {lisence} 已在白名单中（当前有效期至 {existing.get("expire_date") or "未填写"}）。\n'
+                f'是否用当前填写的颜色、日期、车主信息{"和新照片" if photo_bytes is not None else ""}覆盖更新原资料？'
             )
-            cv2.imencode('.jpg', self.org_photo_img)[1].tofile(photo_path)
-        except ValueError as e:
-            QMessageBox.about(self, '提示', str(e))
-            return
+            if reply != QMessageBox.Yes:
+                return
+
+        photo_path = existing.get('photo_path', '') if existing else ''
+        if photo_bytes is not None:
+            photo_path = os.path.join(Config.img_path, f'{lisence}.jpg').replace('\\', '/')
+
+        fields = {
+            '车牌颜色': plate_color_selected,
+            '登记日期': start_date,
+            '截止日期': end_date,
+            '业主姓名': owner_name,
+            '业主电话': owner_phone,
+            '业主地址': owner_address,
+            '照片路径': photo_path,
+        }
+        try:
+            if existing:
+                self.db.update_registered(lisence, fields)
+                action_text = '更新'
+            else:
+                self.db.add_registered(
+                    plate_number=lisence, plate_color=plate_color_selected,
+                    photo_path=photo_path, register_date=start_date, expire_date=end_date,
+                    owner_name=owner_name, owner_phone=owner_phone, owner_address=owner_address,
+                )
+                action_text = '登记'
         except Exception as e:
             logger.exception(f"保存登记信息失败: {e}")
-            QMessageBox.about(self, '提示', f'保存失败：{e}')
+            QMessageBox.critical(self, '保存失败', f'写入数据库失败：{e}')
             return
 
-        QMessageBox.about(self, '提示', '{}车辆信息保存成功！'.format(lisence))
+        photo_saved_note = ''
+        if photo_bytes is not None:
+            try:
+                os.makedirs(Config.img_path, exist_ok=True)
+                with open(photo_path, 'wb') as fp:
+                    fp.write(photo_bytes)
+            except OSError as e:
+                logger.exception(f'保存登记照片失败: {e}')
+                photo_saved_note = '\n（注意：数据库已保存，但照片文件写入磁盘失败，请检查目录权限）'
+
         self._reload_data_caches()
+        self.clear_entry_show_info()
+        self.statusBar().showMessage(f'{lisence} {action_text}成功（{plate_color_selected}）', 5000)
+        QMessageBox.about(self, '保存成功', f'{lisence} 车辆信息{action_text}成功！\n颜色：{plate_color_selected}　有效期：{start_date} 至 {end_date}{photo_saved_note}')
 
 
     def get_resize_size(self, img):
@@ -1816,15 +2019,29 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         pass
 
     def clear_entry_show_info(self):
-        """
-        清除录入界面的详细信息
-        :return:
-        """
-        # 只清除车牌号输入框，业主信息字段已删除
-        self.info_entry_page.lineEdit_2.setText('')
-        self.info_entry_page.img_crop_label.clear()
-        # 重置车牌颜色下拉框为默认值（蓝色）
-        self.info_entry_page.plateColorComboBox.setCurrentIndex(0)
+        """重置录入表单（保存成功后或手动清空时调用，保证文本、照片缓存与显示区同步清空）"""
+        page = self.info_entry_page
+        page.lineEdit_2.setText('')
+        page.lineEdit_2.setStyleSheet('')
+        page.PiclineEdit.clear()
+        if hasattr(page, 'ownerNameEdit'):
+            page.ownerNameEdit.clear()
+            page.ownerPhoneEdit.clear()
+            page.ownerAddressEdit.clear()
+        page.plateColorComboBox.setCurrentIndex(0)
+        today = QDate.currentDate()
+        try:
+            page.startdateEdit.setDate(today)
+            page.enddateEdit.setDate(today.addYears(1))
+        except Exception:
+            pass
+        page.img_crop_label.clear()
+        page.img_crop_label.setText('🚗 车牌图片区域')
+        page.show_label.setPixmap(QPixmap())
+        page.show_label.setText('📷 等待图像输入...')
+        self.org_photo_img = None
+        self.org_path = ''
+        self._entry_img_file_path = ''
 
 
     def rec_camera_show(self):
@@ -1992,137 +2209,305 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         event.accept()
 
 
+    @staticmethod
+    def _selected_id_pairs(table):
+        """返回选中行对应的 (row_index, 真实数据库ID) 列表；真实 ID 优先从第0列 UserRole 读取"""
+        items = table.selectionModel().selectedRows(0)
+        if not items and table.currentItem() is not None:
+            it0 = table.item(table.currentRow(), 0)
+            if it0 is not None:
+                items = [it0]
+        pairs = []
+        for it in items:
+            if it is None:
+                continue
+            rid = it.data(Qt.UserRole)
+            if rid is None:
+                try:
+                    rid = int(it.text())
+                except (TypeError, ValueError):
+                    continue
+            pairs.append((it.row(), int(rid)))
+        seen = set()
+        out = []
+        for r, rid in sorted(pairs):
+            if rid not in seen:
+                seen.add(rid)
+                out.append((r, rid))
+        return out
+
+    @staticmethod
+    def _cell_text(table, row, col):
+        it = table.item(row, col)
+        return it.text().strip() if it is not None else ''
+
     def record_search(self):
         search_text = self.rec_record_page.lineEdit.text().strip()
-        if not search_text:
+        only_in_park = getattr(self, 'only_in_park_check', None) and self.only_in_park_check.isChecked()
+        if not search_text and not only_in_park:
+            self.show_all_rec_dada()
             return
-        data = self.db.to_legacy_dataframe(self.db.search_records(search_text), 'records')
+        rows = self.db.search_records(search_text) if search_text else self.db.list_records()
+        if only_in_park:
+            rows = [r for r in rows if not r.get('exit_time')]
+        data = self.db.to_legacy_dataframe(rows, 'records')
         self.Records_tabel_info_show(data)
+        self.statusBar().showMessage(f'出入记录查询：显示 {len(rows)} 条', 4000)
+
+    def _on_only_in_park_toggled(self, checked):
+        self.record_search() if (self.rec_record_page.lineEdit.text().strip() or checked) else self.show_all_rec_dada()
 
     def show_all_rec_dada(self):
+        if getattr(self, 'only_in_park_check', None) is not None and self.only_in_park_check.isChecked():
+            self.only_in_park_check.blockSignals(True)
+            self.only_in_park_check.setChecked(False)
+            self.only_in_park_check.blockSignals(False)
         self._reload_data_caches()
         self.Records_tabel_info_show(self.recognition_rec_csv_data)
 
     def del_row_rec_data(self):
-        row_num = self.rec_record_page.tableWidget.currentIndex().row()
-        if row_num == -1:
+        table = self.rec_record_page.tableWidget
+        pairs = self._selected_id_pairs(table)
+        if not pairs:
+            QMessageBox.about(self, '提示', '请先在表格中选中要删除的记录（点击数据行即可选中整行）。')
             return
-        id_item = self.rec_record_page.tableWidget.item(row_num, 0)
-        if id_item is None:
-            return
-        reply = QMessageBox.question(self, '确认删除', '确定要删除选中的这条出入记录吗？\n（删除将立即生效）')
+        ids = [rid for _, rid in pairs]
+        recs = self.db.get_records_by_ids(ids)
+        open_cnt = sum(1 for r in recs if not r.get('exit_time') and r.get('entry_time'))
+        msg = f'确定要删除选中的 {len(ids)} 条出入记录吗？\n（删除后立即生效，不可恢复）'
+        if open_cnt:
+            msg += f'\n\n注意：其中有 {open_cnt} 条为车辆尚未出场的记录，删除后其占用的车位将同步释放！'
+        reply = QMessageBox.question(self, '确认删除', msg)
         if reply != QMessageBox.Yes:
             return
-        self.db.delete_records_by_ids([int(id_item.text())])
+        self.db.delete_records_by_ids(ids)
         self._reload_data_caches()
-        QMessageBox.about(self, '提示', '数据已删除并保存！')
+        self.Records_tabel_info_show(self.recognition_rec_csv_data)
+        self.statusBar().showMessage(f'已删除 {len(ids)} 条出入记录', 4000)
+        QMessageBox.about(self, '删除成功', f'已删除 {len(ids)} 条出入记录！')
 
     def save_rec_data_change(self):
-        """将表格中当前的行内容按记录 ID 参数化写回 SQLite"""
+        """保存表格内修改的颜色、进出时间、车辆类型；自动重算时长与费用，逐行校验时间合法性"""
         table = self.rec_record_page.tableWidget
-        errors = 0
+        saved = 0
+        errors = []
         for r in range(table.rowCount()):
-            id_item = table.item(r, 0)
+            id_item = table.item(r, DM_SEQ)
             if id_item is None:
                 continue
+            real_id = id_item.data(Qt.UserRole)
+            if real_id is None:
+                continue
+            plate = self._cell_text(table, r, RC_PLATE)
             try:
-                def cell_text(c):
-                    it = table.item(r, c)
-                    return it.text().strip() if it else ''
-                self.db.update_record(int(id_item.text()), {
-                    '车牌颜色': cell_text(2),
-                    '进入时间': cell_text(3),
-                    '外出时间': cell_text(4),
-                    '车辆类型': cell_text(5),
-                })
-            except Exception:
-                errors += 1
+                color = self._cell_text(table, r, RC_COLOR) or '未知'
+                if color not in PLATE_COLOR_OPTIONS:
+                    raise ValueError(f'车牌颜色「{color}」不在可选范围（{"、".join(PLATE_COLOR_OPTIONS)}）')
+                entry_t = self._cell_text(table, r, RC_ENTRY)
+                exit_t = self._cell_text(table, r, RC_EXIT)
+                if exit_t in ('在场中', '未出场'):
+                    exit_t = ''
+                self.db.update_record_with_recalc(int(real_id), {
+                    '车牌颜色': color,
+                    '进入时间': entry_t,
+                    '外出时间': exit_t,
+                    '车辆类型': self._cell_text(table, r, RC_TYPE) or '外来车辆',
+                }, settings=self.settings_mgr.settings)
+                saved += 1
+            except Exception as e:
+                errors.append(f'{plate}(ID:{real_id}): {e}')
+
         self._reload_data_caches()
+        self.Records_tabel_info_show(self.recognition_rec_csv_data)
         if errors:
-            QMessageBox.warning(self, '部分保存失败', f'已保存可正常解析的行，{errors} 行存在时间格式错误被跳过。')
+            detail = '\n'.join(errors[:5])
+            if len(errors) > 5:
+                detail += f'\n……另有 {len(errors) - 5} 行错误'
+            QMessageBox.warning(self, '部分保存失败', f'成功保存 {saved} 条，{len(errors)} 条未保存：\n\n{detail}')
         else:
-            QMessageBox.about(self, '提示', '数据已保存到数据库！')
+            QMessageBox.about(self, '保存成功', f'已保存全部 {saved} 条记录，修改过时间的记录已自动重算停车时长和费用。')
+
+    def export_records_csv(self):
+        """将当前出入记录表格中显示的数据导出为 Excel 可直接打开的 UTF-8 CSV"""
+        table = self.rec_record_page.tableWidget
+        if table.rowCount() == 0:
+            QMessageBox.about(self, '提示', '当前表格没有可导出的记录。')
+            return
+        default_name = f"停车出入记录_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        path, _ = QFileDialog.getSaveFileName(self, '导出出入记录', default_name, 'CSV 文件 (*.csv)')
+        if not path:
+            return
+        try:
+            with open(path, 'w', newline='', encoding='utf-8-sig') as f:
+                writer = csv.writer(f)
+                writer.writerow(RECORD_COLUMNS)
+                for r in range(table.rowCount()):
+                    writer.writerow([self._cell_text(table, r, c) for c in range(len(RECORD_COLUMNS))])
+        except OSError as e:
+            QMessageBox.critical(self, '导出失败', f'无法写入文件：{e}')
+            return
+        QMessageBox.about(self, '导出成功', f'已导出 {table.rowCount()} 条记录到：\n{path}')
+
+    def archive_stale_records_ui(self):
+        """一键归档超过24小时未出场的历史遗留记录，操作前自动备份数据库"""
+        reply = QMessageBox.question(
+            self, '清理超时未出场记录',
+            '此操作会将“入场时间距今超过 24 小时、但一直没有出场时间”的历史遗留记录归档闭合，\n'
+            '不再计入“当前在场车辆/剩余车位”。\n\n'
+            '操作前会自动备份数据库，是否继续？'
+        )
+        if reply != QMessageBox.Yes:
+            return
+        try:
+            backup_path = self.db.backup_database()
+            n = self.db.archive_stale_open_entries(older_than_hours=24, settings=self.settings_mgr.settings)
+        except Exception as e:
+            logger.exception(f'归档历史未出场记录失败: {e}')
+            QMessageBox.critical(self, '操作失败', f'归档失败：{e}')
+            return
+        self._reload_data_caches()
+        QMessageBox.about(
+            self, '处理完成',
+            f'已归档 {n} 条历史超时未出场记录。\n当前实际在场车辆数：{self.db.count_in_park()} 辆。\n'
+            f'数据库备份位置：\n{backup_path}'
+        )
 
     def data_search(self):
         search_text = self.data_manage_page.lineEdit.text().strip()
         if not search_text:
+            self.show_all_dada()
             return
         data = self.db.to_legacy_dataframe(self.db.search_registered(search_text), 'registered')
         self.data_tabel_info_show(data)
+        self.statusBar().showMessage(f'车辆管理查询「{search_text}」：显示 {data.shape[0]} 条', 4000)
 
     def show_all_dada(self):
         self._reload_data_caches()
         self.data_tabel_info_show(self.database_data)
 
-    def del_row_data(self):
-        row_num = self.data_manage_page.tableWidget.currentIndex().row()
-        if row_num == -1:
-            return
-        id_item = self.data_manage_page.tableWidget.item(row_num, 0)
-        if id_item is None:
-            return
-        reply = QMessageBox.question(self, '确认删除', '确定要删除选中的车辆登记信息吗？\n（删除将立即生效）')
-        if reply != QMessageBox.Yes:
-            return
-        self.db.delete_registered_by_ids([int(id_item.text())])
-        self._reload_data_caches()
-        QMessageBox.about(self, '提示', '数据已删除并保存！')
-
-    def save_data_change(self):
-        """将表格中的登记日期/截止日期修改批量参数化保存到 SQLite"""
-        table = self.data_manage_page.tableWidget
-        errors = 0
-        for r in range(table.rowCount()):
-            plate_item = table.item(r, 1)
-            start_item = table.item(r, 4)
-            end_item = table.item(r, 5)
-            if plate_item is None or start_item is None or end_item is None:
+    def _remove_orphan_photo_files(self, photo_paths):
+        """删除已不在任何登记记录中引用、且位于项目照片目录内的照片文件，防止误删外部图片"""
+        photo_dir = os.path.abspath(Config.img_path)
+        all_remaining = {str(r.get('photo_path') or '') for r in self.db.list_registered()}
+        removed = 0
+        for p in photo_paths or []:
+            if not p or p in all_remaining:
                 continue
             try:
-                self.db.update_registered(plate_item.text(), {
-                    '登记日期': start_item.text(),
-                    '截止日期': end_item.text(),
-                })
-            except Exception:
-                errors += 1
+                abs_p = os.path.abspath(p)
+                if os.path.commonpath([photo_dir, abs_p]) != photo_dir:
+                    continue
+                if os.path.isfile(abs_p):
+                    os.remove(abs_p)
+                    removed += 1
+            except OSError:
+                pass
+        return removed
+
+    def del_row_data(self):
+        table = self.data_manage_page.tableWidget
+        pairs = self._selected_id_pairs(table)
+        if not pairs:
+            QMessageBox.about(self, '提示', '请先在表格中选中要删除的车辆（点击数据行即可选中整行）。')
+            return
+        ids = [rid for _, rid in pairs]
+        plates = [self._cell_text(table, r, DM_PLATE) for r, _ in pairs]
+        preview = '、'.join(plates[:5]) + ('……' if len(plates) > 5 else '')
+        reply = QMessageBox.question(
+            self, '确认删除',
+            f'确定要删除以下 {len(ids)} 辆车的登记信息吗？\n{preview}\n（删除后立即生效，关联照片一并清理）'
+        )
+        if reply != QMessageBox.Yes:
+            return
+        photo_paths = self.db.get_registered_photo_paths(ids)
+        self.db.delete_registered_by_ids(ids)
+        removed_photos = self._remove_orphan_photo_files(photo_paths)
         self._reload_data_caches()
+        self.data_tabel_info_show(self.database_data)
+        self.statusBar().showMessage(f'已删除 {len(ids)} 辆登记车辆', 4000)
+        QMessageBox.about(self, '删除成功', f'已删除 {len(ids)} 条车辆登记信息（同步清理 {removed_photos} 张照片文件）。')
+
+    def save_data_change(self):
+        """保存表格中编辑的全部字段：车牌颜色、登记/截止日期、业主姓名、电话、住址"""
+        table = self.data_manage_page.tableWidget
+        saved = 0
+        errors = []
+        for r in range(table.rowCount()):
+            id_item = table.item(r, DM_SEQ)
+            if id_item is None:
+                continue
+            real_id = id_item.data(Qt.UserRole)
+            if real_id is None:
+                continue
+            plate = self._cell_text(table, r, DM_PLATE)
+            try:
+                color = self._cell_text(table, r, DM_COLOR) or '蓝色'
+                if color not in PLATE_COLOR_OPTIONS:
+                    raise ValueError(f'车牌颜色「{color}」无效（可选：{"、".join(PLATE_COLOR_OPTIONS)}）')
+                start_d = normalize_date_text(self._cell_text(table, r, DM_START))
+                end_d = normalize_date_text(self._cell_text(table, r, DM_END))
+                if not start_d or not end_d:
+                    raise ValueError('登记日期和截止日期均不能为空')
+                if end_d <= start_d:
+                    raise ValueError(f'截止日期({end_d})必须晚于登记日期({start_d})')
+                self.db.update_registered_by_id(int(real_id), {
+                    '车牌颜色': color,
+                    '登记日期': start_d,
+                    '截止日期': end_d,
+                    '业主姓名': self._cell_text(table, r, DM_OWNER),
+                    '业主电话': self._cell_text(table, r, DM_PHONE),
+                    '业主地址': self._cell_text(table, r, DM_ADDR),
+                })
+                saved += 1
+            except Exception as e:
+                errors.append(f'{plate}: {e}')
+
+        self._reload_data_caches()
+        self.data_tabel_info_show(self.database_data)
         if errors:
-            QMessageBox.warning(self, '部分保存失败', f'{errors} 行日期格式有误（应为 YYYY-MM-DD），未能保存。')
+            detail = '\n'.join(errors[:5])
+            if len(errors) > 5:
+                detail += f'\n……另有 {len(errors) - 5} 行错误'
+            QMessageBox.warning(self, '部分保存失败', f'成功保存 {saved} 行，{len(errors)} 行未保存：\n\n{detail}')
         else:
-            QMessageBox.about(self, '提示', '数据已保存到数据库！')
+            QMessageBox.about(self, '保存成功', f'已将 {saved} 行车辆资料（颜色、日期、业主信息）全部保存到数据库。')
 
     def change_data(self):
-        row_num = self.data_manage_page.tableWidget.currentIndex().row()
-        if row_num == -1:
+        """弹出编辑对话框修改当前选中的一辆车辆完整资料"""
+        table = self.data_manage_page.tableWidget
+        pairs = self._selected_id_pairs(table)
+        if not pairs:
+            QMessageBox.about(self, '提示', '请先点击选中一行车辆，再点击“编辑选中”。')
             return
-
+        if len(pairs) > 1:
+            QMessageBox.about(self, '提示', f'当前选中了 {len(pairs)} 行。“编辑选中”每次修改一辆车；如需批量修改请直接在表格中编辑后点“保存修改”。')
+            return
+        real_id = pairs[0][1]
+        rec = self.db.get_registered_by_id(real_id)
+        if not rec:
+            QMessageBox.warning(self, '提示', '该车辆记录已不存在，请刷新列表。')
+            self._reload_data_caches()
+            return
+        dlg = VehicleEditDialog(rec, self)
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        vals = dlg.values()
         try:
-            lisence_item = self.data_manage_page.tableWidget.item(row_num, 1)
-            start_date_item = self.data_manage_page.tableWidget.item(row_num, 4)
-            end_date_item = self.data_manage_page.tableWidget.item(row_num, 5)
-            color_item = self.data_manage_page.tableWidget.item(row_num, 2)
-
-            if lisence_item is None or start_date_item is None or end_date_item is None:
-                QMessageBox.warning(self, '错误', '无法获取完整车牌或日期信息！')
-                return
-            lisence = lisence_item.text().strip()
-            login_date = start_date_item.text().strip()
-            end_date = end_date_item.text().strip()
-
-            self.db.update_registered(lisence, {
-                '登记日期': login_date,
-                '截止日期': end_date,
-                '车牌颜色': color_item.text().strip() if color_item else '蓝色',
-            })
+            start_d = normalize_date_text(vals['登记日期'])
+            end_d = normalize_date_text(vals['截止日期'])
+            if end_d <= start_d:
+                raise ValueError(f'截止日期({end_d})必须晚于登记日期({start_d})')
+            self.db.update_registered_by_id(real_id, vals)
         except ValueError as e:
-            QMessageBox.warning(self, '日期格式错误', str(e))
+            QMessageBox.warning(self, '输入有误', str(e))
             return
         except Exception as e:
-            QMessageBox.critical(self, '错误', f'更新数据库时发生错误：{str(e)}')
+            logger.exception('编辑车辆资料失败')
+            QMessageBox.critical(self, '错误', f'更新数据库失败：{e}')
             return
 
         self._reload_data_caches()
-        QMessageBox.about(self, '提示', '数据修改已保存到数据库！')
+        QMessageBox.about(self, '保存成功', f'{rec.get("plate_number")} 的资料已更新保存！')
 
 
 if __name__ == "__main__":

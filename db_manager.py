@@ -70,7 +70,8 @@ def normalize_datetime_text(value):
     raise ValueError(f'时间格式错误: {value}')
 
 
-def _normalize_date_text(value):
+def normalize_date_text(value):
+    """将日期字符串/datetime 规范为 'YYYY-MM-DD'，非法抛出 ValueError"""
     if isinstance(value, (datetime.datetime, datetime.date, pd.Timestamp)):
         return value.strftime('%Y-%m-%d')
     text = ' '.join(_clean_text(value).split())
@@ -82,6 +83,10 @@ def _normalize_date_text(value):
         except ValueError:
             continue
     raise ValueError(f'日期格式错误(应为YYYY-MM-DD): {value}')
+
+
+# 兼容旧内部调用名
+_normalize_date_text = normalize_date_text
 
 
 def _now_str():
@@ -159,27 +164,57 @@ class DatabaseManager:
                 except sqlite3.IntegrityError as e:
                     raise ValueError(f'车牌号 {plate} 已存在') from e
 
-    def update_registered(self, plate_number, fields_dict):
-        plate = _clean_text(plate_number).upper()
+    def get_registered_by_id(self, reg_id):
+        with closing(self._connect()) as conn:
+            row = conn.execute('SELECT * FROM registered_vehicles WHERE id=?', (int(reg_id),)).fetchone()
+            return dict(row) if row else None
+
+    def get_registered_photo_paths(self, ids):
+        ids = [int(i) for i in ids]
+        if not ids:
+            return []
+        placeholders = ','.join('?' for _ in ids)
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                f'SELECT photo_path FROM registered_vehicles WHERE id IN ({placeholders})', ids
+            ).fetchall()
+            return [r['photo_path'] for r in rows if r['photo_path']]
+
+    @staticmethod
+    def _build_registered_updates(fields_dict):
         updates = {}
         for k, v in (fields_dict or {}).items():
             col = _REGISTERED_FIELD_MAP.get(k)
             if not col:
                 continue
             if col in ('register_date', 'expire_date') and _clean_text(v):
-                updates[col] = _normalize_date_text(v)
+                updates[col] = normalize_date_text(v)
             else:
                 updates[col] = _clean_text(v)
+        if updates:
+            updates.setdefault('updated_at', _now_str())
+        return updates
+
+    def _execute_registered_update(self, where_sql, where_param, updates):
         if not updates:
             return False
-        if 'updated_at' not in updates:
-            updates['updated_at'] = _now_str()
         set_clause = ', '.join(f'{col}=?' for col in updates)
-        params = list(updates.values()) + [plate]
+        params = list(updates.values()) + [where_param]
         with closing(self._connect()) as conn:
             with conn:
-                cur = conn.execute(f'UPDATE registered_vehicles SET {set_clause} WHERE plate_number=?', params)
+                cur = conn.execute(
+                    f'UPDATE registered_vehicles SET {set_clause} WHERE {where_sql}=?', params
+                )
                 return cur.rowcount > 0
+
+    def update_registered(self, plate_number, fields_dict):
+        plate = _clean_text(plate_number).upper()
+        updates = self._build_registered_updates(fields_dict)
+        return self._execute_registered_update('plate_number', plate, updates)
+
+    def update_registered_by_id(self, reg_id, fields_dict):
+        updates = self._build_registered_updates(fields_dict)
+        return self._execute_registered_update('id', int(reg_id), updates)
 
     def delete_registered_by_ids(self, ids):
         ids = [int(i) for i in ids]
@@ -347,6 +382,17 @@ class DatabaseManager:
                 rows = conn.execute('SELECT * FROM parking_records ORDER BY id DESC').fetchall()
             return [dict(r) for r in rows]
 
+    def get_records_by_ids(self, ids):
+        ids = [int(i) for i in ids]
+        if not ids:
+            return []
+        placeholders = ','.join('?' for _ in ids)
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                f'SELECT * FROM parking_records WHERE id IN ({placeholders})', ids
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def delete_records_by_ids(self, ids):
         ids = [int(i) for i in ids]
         if not ids:
@@ -381,6 +427,122 @@ class DatabaseManager:
             with conn:
                 cur = conn.execute(f'UPDATE parking_records SET {set_clause} WHERE id=?', params)
                 return cur.rowcount > 0
+
+    def update_record_with_recalc(self, record_id, fields_dict, settings=None):
+        """更新出入记录（颜色/进出时间/类型），并在进出时间变化时自动重算时长与费用。
+
+        任何时间格式非法或外出早于进入都会抛 ValueError，且不会写入半截数据。
+        若记录原本没有进入时间（历史孤儿外出记录）且本次未改动进入时间，则保留原样仅改其他字段。
+        """
+        rec = None
+        with closing(self._connect()) as conn:
+            row = conn.execute('SELECT * FROM parking_records WHERE id=?', (int(record_id),)).fetchone()
+            if row:
+                rec = dict(row)
+        if rec is None:
+            raise ValueError(f'记录不存在(id={record_id})')
+
+        updates = {}
+        allowed_en = {'plate_color', 'entry_time', 'exit_time', 'vehicle_type'}
+        for k, v in (fields_dict or {}).items():
+            col = _RECORD_FIELD_MAP.get(k) if _RECORD_FIELD_MAP.get(k) in allowed_en else (k if k in allowed_en else None)
+            if col:
+                updates[col] = v
+        merged = dict(rec)
+        merged.update(updates)
+
+        color = _clean_text(merged.get('plate_color')) or '未知'
+        vtype = _clean_text(merged.get('vehicle_type')) or '外来车辆'
+        entry_text = normalize_datetime_text(merged.get('entry_time')) if _clean_text(merged.get('entry_time')) else None
+        exit_text = normalize_datetime_text(merged.get('exit_time')) if _clean_text(merged.get('exit_time')) else None
+
+        duration_min = None
+        fee = 0.0
+        if entry_text and exit_text:
+            entry_dt = datetime.datetime.strptime(entry_text, TIME_FMT)
+            exit_dt = datetime.datetime.strptime(exit_text, TIME_FMT)
+            if exit_dt < entry_dt:
+                raise ValueError(f'外出时间({exit_text})不能早于进入时间({entry_text})')
+            hours, minutes, fee = calculate_parking_fee(entry_dt, exit_dt, settings)
+            duration_min = max(0, int((exit_dt - entry_dt).total_seconds() // 60))
+
+        with closing(self._connect()) as conn:
+            with conn:
+                cur = conn.execute('''
+                    UPDATE parking_records
+                    SET plate_color=?, entry_time=?, exit_time=?, vehicle_type=?, duration_minutes=?, fee=?
+                    WHERE id=?
+                ''', (color, entry_text, exit_text, vtype, duration_min, float(fee), int(record_id)))
+                return cur.rowcount > 0
+
+    def backup_database(self, backup_dir=None, keep=10):
+        """用 SQLite 在线备份 API 备份数据库（兼容 WAL 模式，保证已提交数据完整）"""
+        db_dir = os.path.dirname(os.path.abspath(self.db_path))
+        backup_dir = backup_dir or os.path.join(db_dir, 'backup')
+        os.makedirs(backup_dir, exist_ok=True)
+        stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f')[:21]
+        dest_path = os.path.join(backup_dir, f'parking_{stamp}.db')
+        src = self._connect()
+        try:
+            dst = sqlite3.connect(dest_path)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
+
+        # 清理多余旧备份，仅保留最近 keep 份
+        try:
+            backups = sorted(
+                [f for f in os.listdir(backup_dir) if f.startswith('parking_') and f.endswith('.db')],
+                reverse=True,
+            )
+            for old_name in backups[int(keep):]:
+                try:
+                    os.remove(os.path.join(backup_dir, old_name))
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        return dest_path
+
+    def archive_stale_open_entries(self, older_than_hours=24, now=None, settings=None):
+        """将超过指定时长仍未出场的历史记录归档闭合（释放车位占用），返回归档条数。
+
+        估算外出时间取 min(当前归档截止时间, 入场时间 + 2小时)，费用按正常费率计算，
+        不删除历史记录本身，仅补齐出场时间、时长与费用。
+        """
+        now = now or datetime.datetime.now()
+        cutoff_dt = now - datetime.timedelta(hours=float(older_than_hours))
+        cutoff_text = cutoff_dt.strftime(TIME_FMT)
+        with closing(self._connect()) as conn:
+            rows = [dict(r) for r in conn.execute('''
+                SELECT id, entry_time FROM parking_records
+                WHERE entry_time IS NOT NULL AND entry_time != ''
+                      AND (exit_time IS NULL OR exit_time='')
+                      AND entry_time <= ?
+            ''', (cutoff_text,)).fetchall()]
+
+        count = 0
+        with closing(self._connect()) as conn:
+            with conn:
+                for r in rows:
+                    try:
+                        entry_dt = datetime.datetime.strptime(r['entry_time'], TIME_FMT)
+                    except ValueError:
+                        continue
+                    exit_dt = min(cutoff_dt, entry_dt + datetime.timedelta(hours=2))
+                    exit_text = exit_dt.strftime(TIME_FMT)
+                    duration_min = max(0, int((exit_dt - entry_dt).total_seconds() // 60))
+                    _, _, fee = calculate_parking_fee(entry_dt, exit_dt, settings)
+                    cur = conn.execute('''
+                        UPDATE parking_records
+                        SET exit_time=?, duration_minutes=?, fee=?
+                        WHERE id=? AND (exit_time IS NULL OR exit_time='')
+                    ''', (exit_text, duration_min, float(fee), r['id']))
+                    count += cur.rowcount
+        return count
 
     def today_summary(self):
         today = datetime.datetime.now().strftime('%Y-%m-%d')
