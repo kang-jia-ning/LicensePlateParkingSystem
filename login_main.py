@@ -11,6 +11,8 @@ import os
 import Config
 import user_auth
 from main import MainWindow
+import ui_dialogs
+ui_dialogs.install()
 from PyQt5 import QtWidgets, QtGui, QtCore
 
 

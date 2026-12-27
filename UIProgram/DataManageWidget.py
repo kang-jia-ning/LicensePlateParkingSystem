@@ -211,10 +211,9 @@ class Ui_DataManageForm(object):
         self.showAllBtn.setObjectName("showAllBtn")
         self.horizontalLayout_2.addWidget(self.showAllBtn)
 
-        # 隐藏业主信息列
-        self.tableWidget.setColumnHidden(6, True)  # 隐藏业主姓名列
-        self.tableWidget.setColumnHidden(7, True)  # 隐藏业主电话列
-        self.tableWidget.setColumnHidden(8, True)  # 隐藏业主住址列
+        # 所有列保持可见（含“固定车位”第7列），由 main.py 统一配置表头与列宽
+        for col_idx in range(self.tableWidget.columnCount()):
+            self.tableWidget.setColumnHidden(col_idx, False)
         
         self.retranslateUi(DataManageForm)
         QtCore.QMetaObject.connectSlotsByName(DataManageForm)

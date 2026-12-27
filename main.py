@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 from PyQt5.QtWidgets import QApplication , QMainWindow, QFileDialog, \
     QMessageBox,QWidget,QHeaderView,QTableWidgetItem, QAbstractItemView, QStackedLayout,QDateEdit, \
-    QDialog, QFormLayout, QDialogButtonBox, QLineEdit, QComboBox, QLabel, QVBoxLayout
+    QDialog, QFormLayout, QDialogButtonBox, QLineEdit, QComboBox, QLabel, QVBoxLayout, QHBoxLayout, QScrollArea, QFrame
 from PyQt5.QtCore import QCoreApplication, QTimer, Qt, QThread, pyqtSignal,QSize, QDate
 from PyQt5.QtGui import QIcon, QGuiApplication, QPixmap
 import sys
@@ -51,6 +51,8 @@ from settings import SettingsManager
 from db_manager import DatabaseManager, RECORD_COLUMNS, normalize_datetime_text, normalize_date_text
 from business_service import ParkingService
 from plate_validate import validate_plate, plate_reason
+import ui_dialogs
+ui_dialogs.install()
 from inference_worker import RecognitionThreadManager
 from voice import VoiceAnnouncer
 from ui_extensions import (
@@ -278,7 +280,8 @@ class VehicleEditDialog(QDialog):
     def __init__(self, record, parent=None):
         super().__init__(parent)
         self.setWindowTitle(f"编辑车辆资料 - {record.get('plate_number', '')}")
-        self.setMinimumWidth(420)
+        self.setMinimumWidth(440)
+        self.setSizeGripEnabled(True)
         layout = QVBoxLayout(self)
         form = QFormLayout()
         form.setSpacing(10)
@@ -483,53 +486,12 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             self.show_gate_control_message("停止闸门失败", str(e), "critical")
 
     def show_gate_control_message(self, title, message, msg_type="information"):
-        """显示闸门控制消息的自定义对话框"""
-        msg_box = QMessageBox(self)
-        msg_box.setWindowTitle("闸门控制系统")
-        
-        # 设置消息类型和图标
-        if msg_type == "information":
-            msg_box.setIcon(QMessageBox.Information)
-        elif msg_type == "warning":
-            msg_box.setIcon(QMessageBox.Warning)
-        elif msg_type == "critical":
-            msg_box.setIcon(QMessageBox.Critical)
-        
-        # 设置消息内容
-        if message:
-            msg_box.setText(f"{title}\n\n{message}")
-        else:
-            msg_box.setText(title)
-        
-        # 设置对话框大小和字体
-        msg_box.setMinimumSize(400, 200)
-        msg_box.setStyleSheet("""
-            QMessageBox {
-                font-family: "Microsoft YaHei UI";
-                font-size: 14px;
-                background-color: #f8f9fa;
-            }
-            QMessageBox QLabel {
-                font-size: 14px;
-                color: #333333;
-                padding: 10px;
-                min-width: 300px;
-            }
-            QMessageBox QPushButton {
-                font-size: 12px;
-                padding: 8px 16px;
-                min-width: 80px;
-                background-color: #007bff;
-                color: white;
-                border: none;
-                border-radius: 4px;
-            }
-            QMessageBox QPushButton:hover {
-                background-color: #0056b3;
-            }
-        """)
-        
-        msg_box.exec_()
+        """显示闸门控制消息（统一走自适应弹窗，文字完整显示且支持自由缩放）"""
+        full_text = f"{title}\n\n{message}" if message else str(title)
+        fn = getattr(QMessageBox, msg_type, None)
+        if not callable(fn):
+            fn = QMessageBox.information
+        fn(self, "闸门控制系统", full_text)
 
     def setup_algorithm_switching(self):
         """设置算法切换功能"""
@@ -899,6 +861,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self._setup_tables()
         attach_whitelist_buttons(self.db, self.data_manage_page, on_changed=self._reload_data_caches)
         self._setup_p0_toolbars()
+        self._setup_responsive_layout()
 
         # 应用默认算法偏好（默认 3 = YOLO-OBB）
         default_alg_idx = int(self.settings_mgr.settings.get('default_algorithm_index', 3))
@@ -921,16 +884,23 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         return btn
 
     def _setup_tables(self):
-        """表格样式与列设置（支持双击/按键编辑允许列，整行选中）"""
+        """表格样式与列设置（支持双击/按键编辑允许列，整行选中，所有列可见且随宽度自适应）"""
         edit_triggers = QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
 
         rec_t = self.rec_record_page.tableWidget
         rec_t.setColumnCount(len(RECORD_COLUMNS))
         rec_t.setHorizontalHeaderLabels(RECORD_COLUMNS)
+        rec_t.setFont(QFont('Microsoft YaHei UI'))
+        rec_t.setWordWrap(False)
         rec_t.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
-        rec_t.verticalHeader().setDefaultSectionSize(42)
-        rec_t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        rec_t.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        rec_t.verticalHeader().setDefaultSectionSize(36)
+        rheader = rec_t.horizontalHeader()
+        rheader.setSectionResizeMode(QHeaderView.Interactive)
+        rheader.setSectionsMovable(True)
+        rheader.setStretchLastSection(False)
+        for col_idx, w in enumerate([52, 108, 68, 158, 158, 92, 104, 108, 78]):
+            rec_t.setColumnHidden(col_idx, False)
+            rec_t.setColumnWidth(col_idx, w)
         rec_t.setEditTriggers(edit_triggers)
         rec_t.setSelectionBehavior(QAbstractItemView.SelectRows)
         rec_t.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -942,19 +912,17 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         dm_t = self.data_manage_page.tableWidget
         dm_t.setColumnCount(len(REGISTERED_TABLE_HEADERS))
         dm_t.setHorizontalHeaderLabels(REGISTERED_TABLE_HEADERS)
+        dm_t.setFont(QFont('Microsoft YaHei UI'))
+        dm_t.setWordWrap(False)
         dm_t.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
-        dm_t.verticalHeader().setDefaultSectionSize(96)
-        dm_t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        dm_t.horizontalHeader().setSectionResizeMode(DM_SEQ, QHeaderView.Fixed)
-        dm_t.setColumnWidth(DM_SEQ, 56)
-        dm_t.horizontalHeader().setSectionResizeMode(DM_PHOTO, QHeaderView.Fixed)
-        dm_t.setColumnWidth(DM_PHOTO, 110)
-        dm_t.horizontalHeader().setSectionResizeMode(DM_START, QHeaderView.Fixed)
-        dm_t.setColumnWidth(DM_START, 100)
-        dm_t.horizontalHeader().setSectionResizeMode(DM_END, QHeaderView.Fixed)
-        dm_t.setColumnWidth(DM_END, 100)
-        dm_t.horizontalHeader().setSectionResizeMode(DM_FIXED, QHeaderView.Fixed)
-        dm_t.setColumnWidth(DM_FIXED, 95)
+        dm_t.verticalHeader().setDefaultSectionSize(74)
+        dheader = dm_t.horizontalHeader()
+        dheader.setSectionResizeMode(QHeaderView.Interactive)
+        dheader.setSectionsMovable(True)
+        dheader.setStretchLastSection(False)
+        for col_idx, w in enumerate([40, 90, 60, 66, 105, 105, 92, 58, 114, 78, 146]):
+            dm_t.setColumnHidden(col_idx, False)
+            dm_t.setColumnWidth(col_idx, w)
         dm_t.setEditTriggers(edit_triggers)
         dm_t.setSelectionBehavior(QAbstractItemView.SelectRows)
         dm_t.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -964,7 +932,26 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self.data_manage_page.changeBtn.setToolTip('弹出编辑对话框修改当前选中车辆的完整资料')
         self.data_manage_page.saveBtn.setText('💾 保存修改')
         self.data_manage_page.saveBtn.setToolTip('保存表格内直接编辑的颜色、日期、固定车位、业主信息（双击单元格即可编辑）')
+        self._apply_table_column_layout(dm_t, REGISTERED_TABLE_HEADERS, [40, 90, 60, 66, 105, 105, 92, 58, 114, 78, 146])
+        self._apply_table_column_layout(rec_t, RECORD_COLUMNS, [52, 108, 68, 158, 158, 92, 104, 108, 78])
         self.setObjectName("MainWindow")
+
+    def _apply_table_column_layout(self, table, headers, col_widths):
+        """统一表头与单元格为 13px 像素字（不受 200% DPI 放大影响），固定合理列宽并放开所有列"""
+        from PyQt5.QtGui import QFont
+        hfont = QFont('Microsoft YaHei UI')
+        hfont.setPixelSize(13)
+        hfont.setBold(True)
+        hdr = table.horizontalHeader()
+        hdr.setFont(hfont)
+        for c, text in enumerate(headers):
+            table.setColumnHidden(c, False)
+            hi = table.horizontalHeaderItem(c)
+            if hi is not None:
+                hi.setText(str(text))
+                hi.setFont(hfont)
+                hi.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
+            table.setColumnWidth(c, col_widths[c])
 
     def _setup_p0_toolbars(self):
         """第二行辅助工具栏：避免主按钮栏被塞入过多按钮导致挤压，提供明确操作提示与维护入口"""
@@ -974,7 +961,9 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         # 车辆管理第二行：把白名单导入/导出按钮移入第二行，并给出可编辑说明
         dm_page = self.data_manage_page
         dm_row2_widget = QWidget(dm_page.groupBox)
+        dm_row2_widget.setObjectName('dmRow2Widget')
         dm_row2_widget.setGeometry(30, 94, 851, 32)
+        self.dm_row2_widget = dm_row2_widget
         from PyQt5.QtWidgets import QHBoxLayout
         dm_row2 = QHBoxLayout(dm_row2_widget)
         dm_row2.setContentsMargins(0, 0, 0, 0)
@@ -991,15 +980,20 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             layout.removeWidget(w)
             w.setStyleSheet(btn_small_style)
             dm_row2.addWidget(w)
-        dm_tip = QLabel('提示：双击单元格可直接改颜色/日期/业主信息，点“保存修改”生效；第1列序号仅作展示')
+        from PyQt5.QtWidgets import QSizePolicy
+        dm_tip = QLabel('提示：双击单元格改资料后点“保存修改”生效')
         dm_tip.setStyleSheet('color: #666; font-size: 12px;')
+        dm_tip.setMinimumWidth(0)
+        dm_tip.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         dm_row2.addWidget(dm_tip, 1)
         dm_page.tableWidget.setGeometry(30, 134, 851, 526)
 
         # 出入记录第二行：仅看在场筛选、导出CSV、清理历史超时未出场记录
         rec_page = self.rec_record_page
         rec_row2_widget = QWidget(rec_page.groupBox)
+        rec_row2_widget.setObjectName('recRow2Widget')
         rec_row2_widget.setGeometry(30, 94, 851, 32)
+        self.rec_row2_widget = rec_row2_widget
         rec_row2 = QHBoxLayout(rec_row2_widget)
         rec_row2.setContentsMargins(0, 0, 0, 0)
         rec_row2.setSpacing(10)
@@ -1015,10 +1009,162 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self.archive_stale_btn.setToolTip('将超过24小时未出场的历史遗留记录补全出场时间归档（操作前自动备份数据库）')
         self.archive_stale_btn.clicked.connect(self.archive_stale_records_ui)
         rec_row2.addWidget(self.archive_stale_btn)
-        rec_tip = QLabel('提示：外出时间显示“在场中”表示车辆未出场，可双击改为时间；改时间后自动重算费用')
+        rec_tip = QLabel('提示：“在场中”表示未出场，双击改时间后自动重算费用')
         rec_tip.setStyleSheet('color: #666; font-size: 12px;')
+        rec_tip.setMinimumWidth(0)
+        from PyQt5.QtWidgets import QSizePolicy
+        rec_tip.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         rec_row2.addWidget(rec_tip, 1)
         rec_page.tableWidget.setGeometry(30, 134, 851, 526)
+
+    def _setup_responsive_layout(self):
+        """解除顶层固定几何：主窗口可自由缩放/最大化；右侧页面自适应铺满，窗口过窄时出滚动条而不挤压控件。"""
+        from PyQt5.QtGui import QFont as _QFont
+
+        cw = self.ui.centralwidget
+        top_lay = cw.layout() or QVBoxLayout(cw)
+        top_lay.setContentsMargins(0, 0, 0, 0)
+        top_lay.setSpacing(0)
+        self.ui.frame_2.setMinimumHeight(80)
+        self.ui.frame_2.setMaximumHeight(80)
+        top_lay.addWidget(self.ui.frame_2)
+        top_lay.addWidget(self.ui.Mainframe, 1)
+
+        body_lay = QHBoxLayout(self.ui.Mainframe)
+        body_lay.setContentsMargins(0, 0, 0, 0)
+        body_lay.setSpacing(0)
+        self.ui.frame.setFixedWidth(264)
+        body_lay.addWidget(self.ui.frame)
+
+        right_scroll = QScrollArea(self.ui.Mainframe)
+        right_scroll.setObjectName('rightWorkScrollArea')
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QFrame.NoFrame)
+        right_scroll.setStyleSheet('QScrollArea { background: #ffffff; border: none; }')
+        self.ui.show_frame.setMinimumSize(900, 680)
+        self.ui.show_frame.setMaximumSize(16777215, 16777215)
+        right_scroll.setWidget(self.ui.show_frame)
+        body_lay.addWidget(right_scroll, 1)
+        self.right_scroll = right_scroll
+
+        sb_lay = QVBoxLayout(self.ui.frame)
+        sb_lay.setContentsMargins(10, 12, 10, 12)
+        sb_lay.addWidget(self.ui.groupBox, 1)
+        gb_lay = QVBoxLayout(self.ui.groupBox)
+        gb_lay.setContentsMargins(10, 28, 10, 10)
+        gb_lay.addWidget(self.ui.layoutWidget)
+        self.ui.verticalLayout.addStretch(1)
+        for btn in self.ui.groupBox.findChildren(QPushButton):
+            btn.setMinimumWidth(0)
+            btn.setMaximumWidth(16777215)
+
+        for page, row2 in ((self.data_manage_page, self.dm_row2_widget),
+                           (self.rec_record_page, self.rec_row2_widget)):
+            p_lay = QVBoxLayout(page)
+            p_lay.setContentsMargins(8, 8, 8, 8)
+            p_lay.setSpacing(0)
+            p_lay.addWidget(page.groupBox)
+            g_lay = QVBoxLayout(page.groupBox)
+            g_lay.setContentsMargins(14, 28, 14, 14)
+            g_lay.setSpacing(10)
+            row1 = page.layoutWidget
+            row1.setMinimumHeight(38)
+            row1.setMaximumHeight(48)
+            g_lay.addWidget(row1)
+            row2.setMinimumHeight(34)
+            row2.setMaximumHeight(44)
+            g_lay.addWidget(row2)
+            page.tableWidget.setMinimumHeight(180)
+            g_lay.addWidget(page.tableWidget, 1)
+
+        ie = self.info_entry_page
+        ie_l = QVBoxLayout(ie)
+        ie_l.setContentsMargins(0, 0, 0, 0)
+        ie_l.addWidget(ie.frame)
+        f_l = QVBoxLayout(ie.frame)
+        f_l.setContentsMargins(0, 0, 0, 0)
+        f_l.addWidget(ie.frame_2)
+        f2_l = QHBoxLayout(ie.frame_2)
+        f2_l.setContentsMargins(10, 10, 10, 10)
+        f2_l.setSpacing(12)
+
+        left_g_l = QVBoxLayout(ie.groupBox_2)
+        left_g_l.setContentsMargins(12, 28, 12, 12)
+        left_g_l.setSpacing(10)
+        ie.show_label.setMinimumHeight(200)
+        ie.show_label.setScaledContents(True)
+        left_g_l.addWidget(ie.show_label, 1)
+
+        gb3_l = QHBoxLayout(ie.groupBox_3)
+        gb3_l.setContentsMargins(12, 20, 12, 10)
+        gb3_l.addWidget(ie.layoutWidget2)
+        ie.groupBox_3.setMinimumHeight(76)
+        left_g_l.addWidget(ie.groupBox_3)
+
+        gb4_l = QHBoxLayout(ie.groupBox_4)
+        gb4_l.setContentsMargins(12, 20, 12, 10)
+        gb4_l.addWidget(ie.layoutWidget3)
+        ie.groupBox_4.setMinimumHeight(80)
+        left_g_l.addWidget(ie.groupBox_4)
+
+        f2_l.addWidget(ie.groupBox_2, 5)
+
+        right_g_l = QVBoxLayout(ie.groupBox)
+        right_g_l.setContentsMargins(12, 26, 12, 14)
+        right_g_l.setSpacing(8)
+        ie.label_5.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        ie.label_5.setFont(_QFont('Microsoft YaHei UI', 10))
+        right_g_l.addWidget(ie.label_5)
+        ie.img_crop_label.setMinimumHeight(120)
+        ie.img_crop_label.setMaximumHeight(190)
+        ie.img_crop_label.setScaledContents(True)
+        right_g_l.addWidget(ie.img_crop_label)
+
+        form_lay = ie.verticalLayout
+        form_lay.setContentsMargins(0, 4, 0, 4)
+        form_lay.setSpacing(8)
+        label_font = _QFont('华文楷体', 12)
+        input_font = _QFont('Microsoft YaHei UI', 10)
+        from PyQt5.QtWidgets import QSizePolicy as _QSizePolicy
+        label_font = _QFont('Microsoft YaHei UI')
+        label_font.setPixelSize(15)
+        input_font_px = _QFont('Microsoft YaHei UI')
+        input_font_px.setPixelSize(14)
+        for row_idx in range(form_lay.count()):
+            item = form_lay.itemAt(row_idx)
+            hbox = item.layout() if item is not None else None
+            if hbox is None or hbox.count() < 2:
+                continue
+            lbl = hbox.itemAt(0).widget()
+            wgt = hbox.itemAt(1).widget()
+            if lbl is not None:
+                lbl.setFont(label_font)
+                lbl.setFixedWidth(166)
+                lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+                lbl.setSizePolicy(_QSizePolicy.Fixed, _QSizePolicy.Fixed)
+            if wgt is not None:
+                wgt.setFont(input_font_px)
+                wgt.setMinimumWidth(120)
+                wgt.setMinimumHeight(30)
+                wgt.setSizePolicy(_QSizePolicy.Expanding, _QSizePolicy.Fixed)
+            hbox.setSpacing(8)
+            hbox.setStretch(0, 0)
+            hbox.setStretch(1, 1)
+        ie.layoutWidget.setMinimumHeight(290)
+        right_g_l.addWidget(ie.layoutWidget, 1)
+
+        ie.saveBtn.setMinimumSize(140, 40)
+        ie.saveBtn.setMaximumSize(200, 48)
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        btn_row.addWidget(ie.saveBtn)
+        btn_row.addStretch(1)
+        right_g_l.addLayout(btn_row)
+
+        f2_l.addWidget(ie.groupBox, 4)
+        ie.groupBox.setMinimumWidth(360)
+        if hasattr(ie, 'fixedSpaceEdit'):
+            ie.fixedSpaceEdit.setPlaceholderText('选填，如 B1-A-001')
 
         # 回车快捷搜索 + 鼠标点击照片预览大图（双击照片列）
         self.data_manage_page.lineEdit.returnPressed.connect(self.data_search)
@@ -1089,6 +1235,8 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         try:
             table.setColumnCount(len(RECORD_COLUMNS))
             table.setHorizontalHeaderLabels(RECORD_COLUMNS)
+            for col_idx in range(len(RECORD_COLUMNS)):
+                table.setColumnHidden(col_idx, False)
             table.setRowCount(0)
             table.clearContents()
 
@@ -1134,15 +1282,15 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                     it.setToolTip('由进入时间和外出时间自动计算，修改时间并保存后自动更新')
 
                 items = [item_seq, item_plate, item_color, item_entry, item_exit, item_type, item_space, item_dur, item_fee]
+                cell_font = QFont('Microsoft YaHei UI')
+                cell_font.setPixelSize(13)
                 for col_idx, it in enumerate(items):
+                    it.setFont(cell_font)
                     it.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
-                    if col_idx in (RC_ENTRY, RC_EXIT):
-                        f = it.font()
-                        f.setPointSize(10)
-                        it.setFont(f)
                     table.setItem(row_count, col_idx, it)
         finally:
             table.blockSignals(False)
+        self._apply_table_column_layout(table, RECORD_COLUMNS, [52, 108, 68, 158, 158, 92, 104, 108, 78])
 
     def data_tabel_info_show(self, pd_data):
         """填充车辆登记表：连续序号+UserRole存真实ID，颜色/日期/业主信息均可编辑保存"""
@@ -1151,9 +1299,11 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         try:
             table.setColumnCount(len(REGISTERED_TABLE_HEADERS))
             table.setHorizontalHeaderLabels(REGISTERED_TABLE_HEADERS)
+            for col_idx in range(len(REGISTERED_TABLE_HEADERS)):
+                table.setColumnHidden(col_idx, False)
             table.setRowCount(0)
             table.clearContents()
-            table.setIconSize(QSize(84, 84))
+            table.setIconSize(QSize(64, 64))
 
             for seq, (_, row) in enumerate(pd_data.iterrows(), start=1):
                 row_count = table.rowCount()
@@ -1202,16 +1352,16 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
                 items = [item_seq, item_plate, item_color, item_pic, item_start, item_end,
                          item_fixed, item_owner, item_phone, item_addr, item_upd]
+                cell_font = QFont('Microsoft YaHei UI')
+                cell_font.setPixelSize(13)
                 for col_idx, it in enumerate(items):
+                    it.setFont(cell_font)
                     if col_idx != DM_PHOTO or item_pic.text():
                         it.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
-                    if col_idx in (DM_START, DM_END, DM_UPDATED):
-                        f = it.font()
-                        f.setPointSize(10)
-                        it.setFont(f)
                     table.setItem(row_count, col_idx, it)
         finally:
             table.blockSignals(False)
+        self._apply_table_column_layout(table, REGISTERED_TABLE_HEADERS, [40, 90, 60, 66, 105, 105, 92, 58, 114, 78, 146])
 
 
     def entry_open_img(self):

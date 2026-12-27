@@ -48,8 +48,7 @@ class Ui_MainWindow(object):
     def setupUi(self, MainWindow):
         MainWindow.setObjectName("MainWindow")
         MainWindow.resize(1250, 800)
-        MainWindow.setMinimumSize(QtCore.QSize(1250, 800))
-        MainWindow.setMaximumSize(QtCore.QSize(1250, 800))
+        MainWindow.setMinimumSize(QtCore.QSize(1024, 680))
         # 使用现代化的窗口图标 - 创建简洁的几何图标
         MainWindow.setWindowIcon(self.create_modern_icon())
         MainWindow.setWindowOpacity(1.0)

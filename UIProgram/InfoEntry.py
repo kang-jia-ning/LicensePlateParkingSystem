@@ -15,8 +15,7 @@ class Ui_InfoEntryForm(object):
     def setupUi(self, InfoEntryForm):
         InfoEntryForm.setObjectName("InfoEntryForm")
         InfoEntryForm.resize(910, 700)
-        InfoEntryForm.setMinimumSize(QtCore.QSize(910, 700))
-        InfoEntryForm.setMaximumSize(QtCore.QSize(910, 700))
+        InfoEntryForm.setMinimumSize(QtCore.QSize(860, 640))
         InfoEntryForm.setStyleSheet("")
         self.frame = QtWidgets.QFrame(InfoEntryForm)
         self.frame.setGeometry(QtCore.QRect(0, 0, 910, 700))
