@@ -15,8 +15,9 @@ tzdata>=2024.1
 opencv-python>=4.6.0
 
 
-PyQt5>=5.15.2
-PyQt5-sip>=12.13.0
+# Qt6 界面依赖（PyQt5 稳定版见 master 分支，依赖 PyQt5>=5.15.2 / PyQt5-sip）
+PyQt6>=6.6.0
+PyQt6-Fluent-Widgets>=1.11.3
 
 
 torch>=2.0.0

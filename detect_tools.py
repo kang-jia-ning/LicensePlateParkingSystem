@@ -5,7 +5,7 @@ try:
 except Exception:
     pass
 import cv2
-from PyQt5.QtGui import QPixmap, QImage
+from PyQt6.QtGui import QPixmap, QImage
 import numpy as np
 from PIL import Image,ImageDraw,ImageFont
 import csv
@@ -728,7 +728,7 @@ def cvimg_to_qpiximg(cvimg):
 
     height, width, depth = cvimg.shape
     cvimg = cv2.cvtColor(cvimg, cv2.COLOR_BGR2RGB)
-    qimg = QImage(cvimg.data, width, height, width * depth, QImage.Format_RGB888)
+    qimg = QImage(cvimg.data, width, height, width * depth, QImage.Format.Format_RGB888)
     qpix_img = QPixmap(qimg)
     return qpix_img
 

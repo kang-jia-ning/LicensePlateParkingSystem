@@ -2,7 +2,7 @@
 """后台车牌识别工作线程（Worker + QThread），推理期间不阻塞 UI 主线程"""
 import threading
 
-from PyQt5.QtCore import QObject, pyqtSignal, Qt
+from PyQt6.QtCore import QObject, pyqtSignal, Qt
 
 import detect_tools as tools
 
@@ -93,11 +93,11 @@ class RecognitionThreadManager(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        from PyQt5.QtCore import QThread
+        from PyQt6.QtCore import QThread
         self.thread = QThread(self)
         self.worker = PlateRecognitionWorker()
         self.worker.moveToThread(self.thread)
-        self.worker.task_requested.connect(self.worker._run_task, Qt.QueuedConnection)
+        self.worker.task_requested.connect(self.worker._run_task, Qt.ConnectionType.QueuedConnection)
         self.thread.start()
 
     def submit(self, image_bgr, algorithm, source, is_entry=True, file_path=''):

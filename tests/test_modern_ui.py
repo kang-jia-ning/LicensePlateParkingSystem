@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+from PyQt6.QtWidgets import QLineEdit
 from unittest import mock
 
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
@@ -13,9 +14,9 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'UIProgram'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 
-from PyQt5.QtCore import Qt, QPoint, QPointF, QUrl, QMimeData, QEvent, QDate
-from PyQt5.QtGui import QKeyEvent, QEnterEvent, QDropEvent, QDragEnterEvent
-from PyQt5.QtWidgets import QApplication, QMessageBox, QFileDialog, QWidget, QMainWindow, QLabel
+from PyQt6.QtCore import Qt, QPoint, QPointF, QUrl, QMimeData, QEvent, QDate
+from PyQt6.QtGui import QKeyEvent, QEnterEvent, QDropEvent, QDragEnterEvent
+from PyQt6.QtWidgets import QApplication, QMessageBox, QFileDialog, QWidget, QMainWindow, QLabel
 
 import ui_modern
 from ui_modern import (
@@ -57,7 +58,7 @@ class TestModernComponents(unittest.TestCase):
             self.assertEqual(w.remaining_ms, 1460)
             w.enterEvent(QEnterEvent(QPointF(1, 1), QPointF(1, 1), QPointF(1, 1)))
             self.assertTrue(w.paused)
-            w.leaveEvent(QEvent(QEvent.Leave))
+            w.leaveEvent(QEvent(QEvent.Type.Leave))
             self.assertFalse(w.paused)
         finally:
             w.timer.stop()
@@ -78,15 +79,15 @@ class TestModernComponents(unittest.TestCase):
 
             # Backspace：第1次删本格字符，本格已空时再按一次回退清空上一格
             otp.setValue('98')
-            otp.slots[1].keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Backspace, Qt.NoModifier))
+            otp.slots[1].keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Backspace, Qt.KeyboardModifier.NoModifier))
             self.assertEqual(otp.slots[1].text(), '')
             self.assertEqual(otp.slots[0].text(), '9')
-            otp.slots[1].keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Backspace, Qt.NoModifier))
+            otp.slots[1].keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Backspace, Qt.KeyboardModifier.NoModifier))
             self.assertEqual(otp.slots[0].text(), '')
 
             # 剪贴板粘贴分发
             self.app.clipboard().setText('  6-5-4-3-2-1  ')
-            ev = QKeyEvent(QEvent.KeyPress, Qt.Key_V, Qt.ControlModifier)
+            ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
             otp.slots[2].keyPressEvent(ev)
             self.assertEqual(otp.value(), '654321')
 
@@ -118,7 +119,7 @@ class TestModernComponents(unittest.TestCase):
 
         md = QMimeData()
         md.setUrls([QUrl.fromLocalFile(tmp_img)])
-        drop = QDropEvent(QPointF(5, 5), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier)
+        drop = QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, md, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
         handled = handler.eventFilter(target, drop)
         self.assertTrue(handled)
         self.assertEqual([os.path.normpath(x) for x in got], [os.path.normpath(tmp_img)])
@@ -129,7 +130,7 @@ class TestModernComponents(unittest.TestCase):
         with open(txt_path, 'w') as f:
             f.write('x')
         md2.setUrls([QUrl.fromLocalFile(txt_path)])
-        drop2 = QDropEvent(QPointF(5, 5), Qt.CopyAction, md2, Qt.LeftButton, Qt.NoModifier)
+        drop2 = QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, md2, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
         handler.eventFilter(target, drop2)
         self.assertEqual([os.path.normpath(x) for x in got], [os.path.normpath(tmp_img)], '非图片后缀不应触发回调')
         target.deleteLater()
@@ -205,7 +206,7 @@ class TestModernMainWindowIntegration(unittest.TestCase):
             mock.patch.object(QMessageBox, 'information', lambda *a, **kw: None),
             mock.patch.object(QMessageBox, 'warning', lambda *a, **kw: None),
             mock.patch.object(QMessageBox, 'critical', lambda *a, **kw: None),
-            mock.patch.object(QMessageBox, 'question', lambda *a, **kw: QMessageBox.Yes),
+            mock.patch.object(QMessageBox, 'question', lambda *a, **kw: QMessageBox.StandardButton.Yes),
         ]
         for p in cls._patches:
             p.start()
@@ -425,9 +426,9 @@ class TestModernMainWindowIntegration(unittest.TestCase):
                     self.assertFalse(wgt.isHidden(), '登录与输入控件在重排后不应处于隐藏状态')
                     self.assertGreaterEqual(wgt.minimumHeight(), 40 if wgt != win.ui.registerBtn else 44)
                 win.ui.lineEditPassword.setText('abc')
-                self.assertEqual(win.ui.lineEditPassword.echoMode(), win.ui.lineEditPassword.Password)
+                self.assertEqual(win.ui.lineEditPassword.echoMode(), QLineEdit.EchoMode.Password)
                 win._toggle_pwd_echo(True)
-                self.assertEqual(win.ui.lineEditPassword.echoMode(), win.ui.lineEditPassword.Normal)
+                self.assertEqual(win.ui.lineEditPassword.echoMode(), QLineEdit.EchoMode.Normal)
                 win._toggle_pwd_echo(False)
             finally:
                 win.promo_carousel.timer.stop()

@@ -5,10 +5,10 @@ import datetime
 import random
 import re
 
-from PyQt5.QtCore import Qt, QTimer
-from PyQt5.QtGui import QFont, QCursor
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtGui import QFont, QCursor
 from ui_modern import show_toast, animate_label_value, HoverInfoCard
-from PyQt5.QtWidgets import (
+from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
     QGroupBox, QComboBox, QLineEdit, QSpinBox, QScrollArea, QFrame,
     QMessageBox, QFileDialog, QDialog, QDialogButtonBox, QFormLayout
@@ -101,9 +101,9 @@ class ZoneCreateDialog(QDialog):
         self.capacity_spin.setValue(50)
         layout.addRow('车位数量：', self.capacity_spin)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText('创建')
-        buttons.button(QDialogButtonBox.Cancel).setText('取消')
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText('创建')
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('取消')
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
@@ -188,7 +188,7 @@ class SpaceVisualPage(QWidget):
             lay = QVBoxLayout(box)
             lay.setContentsMargins(4, 2, 4, 4)
             lbl = QLabel('0')
-            lbl.setAlignment(Qt.AlignCenter)
+            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             lbl.setFont(_px_font(22, True))
             lbl.setStyleSheet(f'color: {color}; border: none;')
             lay.addWidget(lbl)
@@ -266,7 +266,7 @@ class SpaceVisualPage(QWidget):
 
         self.scroll_area = QScrollArea()
         self.scroll_area.setWidgetResizable(True)
-        self.scroll_area.setFrameShape(QFrame.NoFrame)
+        self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_area.setStyleSheet('QScrollArea { background: #f7f9f9; border: 1px solid #e5e8e8; }')
         self.zones_container = QWidget()
         self.zones_container.setStyleSheet('background: #f7f9f9;')
@@ -391,7 +391,7 @@ class SpaceVisualPage(QWidget):
                 btn.setFont(_px_font(13, True))
                 btn.setMinimumHeight(46)
                 btn.setMinimumWidth(86)
-                btn.setCursor(Qt.PointingHandCursor)
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 if key == '':
                     btn.clicked.connect(lambda _=False, k='': self.select_floor(k))
                 else:
@@ -460,7 +460,7 @@ class SpaceVisualPage(QWidget):
 
         badge_lbl = QLabel()
         badge_lbl.setFont(_px_font(12, True))
-        badge_lbl.setAlignment(Qt.AlignCenter)
+        badge_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         badge_lbl.setMinimumWidth(56)
         badge_lbl.setFixedHeight(26)
         head.addWidget(badge_lbl)
@@ -534,7 +534,7 @@ class SpaceVisualPage(QWidget):
                 btn.setProperty('space_no', sp_no)
                 btn.setFixedSize(88, 52)
                 btn.setFont(_px_font(11))
-                btn.setCursor(Qt.PointingHandCursor)
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 btn.clicked.connect(self._on_space_button_clicked)
                 btn.setToolTip('')
                 btn.installEventFilter(self)
@@ -826,13 +826,13 @@ class SpaceVisualPage(QWidget):
         return True
 
     def eventFilter(self, obj, event):
-        from PyQt5.QtCore import QEvent
+        from PyQt6.QtCore import QEvent
         sp_no = obj.property('space_no') if hasattr(obj, 'property') else None
         if sp_no:
-            if event.type() == QEvent.Enter:
+            if event.type() == QEvent.Type.Enter:
                 self._hover_target_no = sp_no
                 self._hover_timer.start()
-            elif event.type() in (QEvent.Leave, QEvent.MouseButtonPress):
+            elif event.type() in (QEvent.Type.Leave, QEvent.Type.MouseButtonPress):
                 self._hover_timer.stop()
                 self._hover_target_no = None
                 if self._hover_card is not None:
@@ -914,9 +914,9 @@ class SpaceVisualPage(QWidget):
             ans = QMessageBox.question(
                 self, '确认删除区域',
                 f'确定删除区域 {zone_code} 吗？（仅当区内车位全部空闲且无固定车位绑定时才会删除）',
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No
             )
-            if ans != QMessageBox.Yes:
+            if ans != QMessageBox.StandardButton.Yes:
                 return False
         try:
             self.db.delete_parking_zone(zone_code)
@@ -934,7 +934,7 @@ class SpaceVisualPage(QWidget):
     def open_create_zone_dialog(self):
         floors = sorted({z['floor'] for z in self.db.list_zones()}, key=_floor_sort_key)
         dlg = ZoneCreateDialog(floors, self)
-        if dlg.exec_() == QDialog.Accepted:
+        if dlg.exec() == QDialog.DialogCode.Accepted:
             code, floor, name, cap = dlg.values()
             if self.create_zone(code, floor, name, cap):
                 self.statusBar_tip(f'已创建区域 {code}（{floor} 层），共 {cap} 个车位。')

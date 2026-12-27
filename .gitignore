@@ -35,3 +35,5 @@ logs/
 # 项目内嵌的旧版 ultralytics(8.1.3) 已本地改名禁用：它缺少 C3k2/OBB26，
 # 加载 yolo26 系列 OBB 权重会报 AttributeError，请用 pip 安装的版本
 ultralytics_8.1.3_vendor_disabled/
+
+venv_qt6/

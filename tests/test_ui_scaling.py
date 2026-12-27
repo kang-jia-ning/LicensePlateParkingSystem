@@ -13,8 +13,8 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'UIProgram'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 
-from PyQt5.QtWidgets import QApplication, QMessageBox, QLabel, QLayout, QPushButton
-from PyQt5.QtCore import Qt, QRect
+from PyQt6.QtWidgets import QApplication, QMessageBox, QLabel, QLayout, QPushButton
+from PyQt6.QtCore import Qt, QRect
 
 import ui_dialogs
 ui_dialogs.install()
@@ -57,7 +57,7 @@ class TestUiScalingAndDialogs(unittest.TestCase):
             mock.patch.object(QMessageBox, 'information', lambda *a, **kw: None),
             mock.patch.object(QMessageBox, 'warning', lambda *a, **kw: None),
             mock.patch.object(QMessageBox, 'critical', lambda *a, **kw: None),
-            mock.patch.object(QMessageBox, 'question', lambda *a, **kw: QMessageBox.Yes),
+            mock.patch.object(QMessageBox, 'question', lambda *a, **kw: QMessageBox.StandardButton.Yes),
         ]
         for p in cls._patches:
             p.start()
@@ -147,7 +147,7 @@ class TestUiScalingAndDialogs(unittest.TestCase):
             '有效期：2026-12-27 至 2028-01-12\n'
             '导出路径：C:\\Users\\kjn\\Downloads\\白名单导出文件名称很长的一段测试路径_2026-12-27_154500.xlsx'
         )
-        box = ui_dialogs._build_box(self.win, '保存成功', long_text, QMessageBox.Information, QMessageBox.Ok)
+        box = ui_dialogs._build_box(self.win, '保存成功', long_text, QMessageBox.Icon.Information, QMessageBox.StandardButton.Ok)
         box.layout().activate()
         self.app.processEvents()
         lbl = box.findChild(QLabel, 'appMsgLabel')
@@ -155,7 +155,7 @@ class TestUiScalingAndDialogs(unittest.TestCase):
         # 自定义弹窗里标签高度必须 >= heightForWidth(当前宽度)，完整装下所有换行文字
         self.assertGreaterEqual(lbl.height(), lbl.heightForWidth(lbl.width()))
         # 按钮存在且可见区域足够（不再有按钮跑出窗口外的情况）
-        from PyQt5.QtWidgets import QPushButton
+        from PyQt6.QtWidgets import QPushButton
         btns = box.findChildren(QPushButton)
         self.assertTrue(len(btns) >= 1)
         for b in btns:
@@ -164,7 +164,7 @@ class TestUiScalingAndDialogs(unittest.TestCase):
         icon_lbl = box.findChild(QLabel, 'appMsgIconLabel')
         if icon_lbl is not None:
             self.assertLess(icon_lbl.height(), 48)
-        self.assertNotEqual(box.layout().sizeConstraint(), QLayout.SetFixedSize)
+        self.assertNotEqual(box.layout().sizeConstraint(), QLayout.SizeConstraint.SetFixedSize)
         self.assertTrue(box.isSizeGripEnabled())
         box.resize(700, 500)
         self.app.processEvents()
@@ -174,7 +174,7 @@ class TestUiScalingAndDialogs(unittest.TestCase):
         box.deleteLater()
 
     def test_5_static_question_and_info_return_semantics(self):
-        orig_exec = ui_dialogs._AppMsgDialog.exec_
+        orig_exec = ui_dialogs._AppMsgDialog.exec
         def fake_exec(qbox):
             btns = qbox.findChildren(QPushButton)
             for b in btns:
@@ -186,14 +186,14 @@ class TestUiScalingAndDialogs(unittest.TestCase):
                     b.click()
                     return 1
             return 0
-        ui_dialogs._AppMsgDialog.exec_ = fake_exec
+        ui_dialogs._AppMsgDialog.exec = fake_exec
         try:
-            r1 = QMessageBox.question(None, '确认语义', '确定要执行吗？', QMessageBox.Yes | QMessageBox.No)
-            self.assertEqual(int(r1), int(QMessageBox.Yes))
+            r1 = QMessageBox.question(None, '确认语义', '确定要执行吗？', QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            self.assertEqual(int(r1), int(QMessageBox.StandardButton.Yes))
             r2 = QMessageBox.information(None, '提示', '操作完成')
-            self.assertEqual(int(r2), int(QMessageBox.Ok))
+            self.assertEqual(int(r2), int(QMessageBox.StandardButton.Ok))
         finally:
-            ui_dialogs._AppMsgDialog.exec_ = orig_exec
+            ui_dialogs._AppMsgDialog.exec = orig_exec
 
 
 if __name__ == '__main__':

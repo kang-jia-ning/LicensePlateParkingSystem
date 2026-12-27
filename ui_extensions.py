@@ -5,8 +5,8 @@ import random
 from ui_modern import OtpInputWidget, animate_label_value, show_toast, px_font
 
 import pandas as pd
-from PyQt5.QtCore import Qt, QTimer
-from PyQt5.QtWidgets import (
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QLineEdit,
     QSpinBox, QDoubleSpinBox, QCheckBox, QPushButton, QGroupBox, QComboBox,
     QFileDialog, QMessageBox, QGridLayout
@@ -55,7 +55,7 @@ def _create_card(title):
     box.setStyleSheet('QGroupBox { font-weight: bold; font-size: 13px; border: 1px solid #d0d7de; border-radius: 8px; margin-top: 10px; padding-top: 12px; }')
     layout = QVBoxLayout(box)
     value_label = QLabel('0')
-    value_label.setAlignment(Qt.AlignCenter)
+    value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
     value_label.setStyleSheet('font-size: 28px; font-weight: bold; color: #2c3e50;')
     layout.addWidget(value_label)
     return box, value_label

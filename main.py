@@ -1,16 +1,16 @@
 # -*- coding: utf-8 -*-
-from PyQt5.QtWidgets import QApplication , QMainWindow, QFileDialog, \
+from PyQt6.QtWidgets import QApplication , QMainWindow, QFileDialog, \
     QMessageBox,QWidget,QHeaderView,QTableWidgetItem, QAbstractItemView, QStackedLayout,QDateEdit, \
     QDialog, QFormLayout, QDialogButtonBox, QLineEdit, QComboBox, QLabel, QVBoxLayout, QHBoxLayout, QScrollArea, QFrame
-from PyQt5.QtCore import QCoreApplication, QTimer, Qt, QThread, pyqtSignal,QSize, QDate
-from PyQt5.QtGui import QIcon, QGuiApplication, QPixmap
+from PyQt6.QtCore import QCoreApplication, QTimer, Qt, QThread, pyqtSignal,QSize, QDate
+from PyQt6.QtGui import QIcon, QGuiApplication, QPixmap
 import sys
 import os
 import csv
 import socket
 import threading
 import json
-from PyQt5.QtCore import QObject, pyqtSignal
+from PyQt6.QtCore import QObject, pyqtSignal
 # 添加高DPI支持，确保在不同显示设备上正常显示
 if hasattr(Qt, 'AA_EnableHighDpiScaling'):
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
@@ -42,8 +42,8 @@ import time
 import logging
 from logging.handlers import RotatingFileHandler
 import pandas as pd
-from PyQt5.QtWidgets import QPushButton
-from PyQt5.QtGui import QFont
+from PyQt6.QtWidgets import QPushButton
+from PyQt6.QtGui import QFont
 from UIProgram.QssLoader import QSSLoader
 import threading
 
@@ -59,8 +59,8 @@ from ui_extensions import (
     StatsPage, SettingsPage, attach_whitelist_buttons, NAV_BTN_STYLE
 )
 from space_visual_page import SpaceVisualPage
-from PyQt5.QtGui import QColor, QKeySequence
-from PyQt5.QtWidgets import QShortcut, QMenu
+from PyQt6.QtGui import QColor, QKeySequence
+from PyQt6.QtGui import QShortcut
 import ui_modern
 from ui_modern import show_toast, CommandPalette, FileDropHandler, animate_label_value, px_font
 
@@ -79,8 +79,8 @@ REGISTERED_TABLE_HEADERS = [
 ]
 DM_SEQ, DM_PLATE, DM_COLOR, DM_PHOTO, DM_START, DM_END, DM_FIXED, DM_OWNER, DM_PHONE, DM_ADDR, DM_UPDATED = range(11)
 RC_SEQ, RC_PLATE, RC_COLOR, RC_ENTRY, RC_EXIT, RC_TYPE, RC_SPACE, RC_DUR, RC_FEE = range(9)
-EDITABLE_FLAGS = Qt.ItemIsSelectable | Qt.ItemIsEnabled | Qt.ItemIsEditable
-READONLY_FLAGS = Qt.ItemIsSelectable | Qt.ItemIsEnabled
+EDITABLE_FLAGS = Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsEditable
+READONLY_FLAGS = Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled
 
 os.makedirs('logs', exist_ok=True)
 logger = logging.getLogger('parking')
@@ -347,9 +347,9 @@ class VehicleEditDialog(QDialog):
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, parent=self)
-        buttons.button(QDialogButtonBox.Ok).setText('确定保存')
-        buttons.button(QDialogButtonBox.Cancel).setText('取消')
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, parent=self)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText('确定保存')
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('取消')
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -596,7 +596,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
     def center_window(self):
         """使窗口在屏幕中央显示并适应不同尺寸显示器"""
-        screen = QApplication.desktop().screenGeometry()
+        screen = QApplication.primaryScreen().geometry()
         size = self.geometry()
         # 计算窗口居中的位置
         x = (screen.width() - size.width()) // 2
@@ -902,25 +902,25 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
     def _setup_tables(self):
         """表格样式与列设置（支持双击/按键编辑允许列，整行选中，所有列可见且随宽度自适应）"""
-        edit_triggers = QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+        edit_triggers = QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed
 
         rec_t = self.rec_record_page.tableWidget
         rec_t.setColumnCount(len(RECORD_COLUMNS))
         rec_t.setHorizontalHeaderLabels(RECORD_COLUMNS)
         rec_t.setFont(QFont('Microsoft YaHei UI'))
         rec_t.setWordWrap(False)
-        rec_t.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
+        rec_t.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         rec_t.verticalHeader().setDefaultSectionSize(36)
         rheader = rec_t.horizontalHeader()
-        rheader.setSectionResizeMode(QHeaderView.Interactive)
+        rheader.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         rheader.setSectionsMovable(True)
         rheader.setStretchLastSection(False)
         for col_idx, w in enumerate([52, 108, 68, 158, 158, 92, 104, 108, 78]):
             rec_t.setColumnHidden(col_idx, False)
             rec_t.setColumnWidth(col_idx, w)
         rec_t.setEditTriggers(edit_triggers)
-        rec_t.setSelectionBehavior(QAbstractItemView.SelectRows)
-        rec_t.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        rec_t.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        rec_t.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         rec_t.verticalHeader().setVisible(False)
         rec_t.setAlternatingRowColors(True)
         self.rec_record_page.saveBtn.setText('💾 保存修改')
@@ -931,18 +931,18 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         dm_t.setHorizontalHeaderLabels(REGISTERED_TABLE_HEADERS)
         dm_t.setFont(QFont('Microsoft YaHei UI'))
         dm_t.setWordWrap(False)
-        dm_t.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
+        dm_t.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         dm_t.verticalHeader().setDefaultSectionSize(74)
         dheader = dm_t.horizontalHeader()
-        dheader.setSectionResizeMode(QHeaderView.Interactive)
+        dheader.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         dheader.setSectionsMovable(True)
         dheader.setStretchLastSection(False)
         for col_idx, w in enumerate([40, 90, 60, 66, 105, 105, 92, 58, 114, 78, 146]):
             dm_t.setColumnHidden(col_idx, False)
             dm_t.setColumnWidth(col_idx, w)
         dm_t.setEditTriggers(edit_triggers)
-        dm_t.setSelectionBehavior(QAbstractItemView.SelectRows)
-        dm_t.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        dm_t.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        dm_t.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         dm_t.verticalHeader().setVisible(False)
         dm_t.setAlternatingRowColors(True)
         self.data_manage_page.changeBtn.setText('✏️ 编辑选中')
@@ -953,15 +953,15 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self._apply_table_column_layout(rec_t, RECORD_COLUMNS, [52, 108, 68, 158, 158, 92, 104, 108, 78])
         self._dm_hdr_state = dm_t.horizontalHeader().saveState()
         self._rec_hdr_state = rec_t.horizontalHeader().saveState()
-        dm_t.setContextMenuPolicy(Qt.CustomContextMenu)
-        rec_t.setContextMenuPolicy(Qt.CustomContextMenu)
+        dm_t.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        rec_t.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         dm_t.customContextMenuRequested.connect(lambda pos: self._show_table_context_menu(dm_t, pos))
         rec_t.customContextMenuRequested.connect(lambda pos: self._show_table_context_menu(rec_t, pos))
         self.setObjectName("MainWindow")
 
     def _apply_table_column_layout(self, table, headers, col_widths):
         """统一表头与单元格为 13px 像素字（不受 200% DPI 放大影响），固定合理列宽并放开所有列"""
-        from PyQt5.QtGui import QFont
+        from PyQt6.QtGui import QFont
         hfont = QFont('Microsoft YaHei UI')
         hfont.setPixelSize(13)
         hfont.setBold(True)
@@ -973,12 +973,12 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             if hi is not None:
                 hi.setText(str(text))
                 hi.setFont(hfont)
-                hi.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
+                hi.setTextAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
             table.setColumnWidth(c, col_widths[c])
 
     def _setup_p0_toolbars(self):
         """第二行辅助工具栏：避免主按钮栏被塞入过多按钮导致挤压，提供明确操作提示与维护入口"""
-        from PyQt5.QtWidgets import QLabel, QCheckBox
+        from PyQt6.QtWidgets import QLabel, QCheckBox
         btn_small_style = 'padding: 4px 10px; font-size: 12px;'
 
         # 车辆管理第二行：把白名单导入/导出按钮移入第二行，并给出可编辑说明
@@ -987,7 +987,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         dm_row2_widget.setObjectName('dmRow2Widget')
         dm_row2_widget.setGeometry(30, 94, 851, 32)
         self.dm_row2_widget = dm_row2_widget
-        from PyQt5.QtWidgets import QHBoxLayout
+        from PyQt6.QtWidgets import QHBoxLayout
         dm_row2 = QHBoxLayout(dm_row2_widget)
         dm_row2.setContentsMargins(0, 0, 0, 0)
         dm_row2.setSpacing(8)
@@ -1003,11 +1003,11 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             layout.removeWidget(w)
             w.setStyleSheet(btn_small_style)
             dm_row2.addWidget(w)
-        from PyQt5.QtWidgets import QSizePolicy
+        from PyQt6.QtWidgets import QSizePolicy
         dm_tip = QLabel('提示：双击单元格改资料后点“保存修改”生效')
         dm_tip.setStyleSheet('color: #666; font-size: 12px;')
         dm_tip.setMinimumWidth(0)
-        dm_tip.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        dm_tip.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         dm_row2.addWidget(dm_tip, 1)
         dm_page.tableWidget.setGeometry(30, 134, 851, 526)
 
@@ -1073,7 +1073,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
     def _setup_responsive_layout(self):
         """解除顶层固定几何：主窗口可自由缩放/最大化；右侧页面自适应铺满，窗口过窄时出滚动条而不挤压控件。"""
-        from PyQt5.QtGui import QFont as _QFont
+        from PyQt6.QtGui import QFont as _QFont
 
         cw = self.ui.centralwidget
         top_lay = cw.layout() or QVBoxLayout(cw)
@@ -1089,33 +1089,33 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         self.ui.label.setFont(px_font(20, True))
         self.ui.label.setStyleSheet('color: #f8fafc; background: transparent; border: none;')
         self.ui.label.setFixedHeight(32)
-        topbar_lay.addWidget(self.ui.label, 0, Qt.AlignVCenter)
+        topbar_lay.addWidget(self.ui.label, 0, Qt.AlignmentFlag.AlignVCenter)
         sub_lbl = QLabel('YOLO-OBB × LPRNet')
         sub_lbl.setFont(px_font(11, True))
         sub_lbl.setFixedHeight(24)
-        sub_lbl.setAlignment(Qt.AlignCenter)
+        sub_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         sub_lbl.setStyleSheet('color: #93c5fd; background-color: #172554; border: 1px solid #1e40af; border-radius: 12px; padding: 0 10px; font-weight: bold;')
-        topbar_lay.addWidget(sub_lbl, 0, Qt.AlignVCenter)
+        topbar_lay.addWidget(sub_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
         topbar_lay.addSpacing(10)
         topbar_lay.addStretch(1)
 
         self.top_space_pill = QLabel('')
         self.top_space_pill.setFont(px_font(12, True))
         self.top_space_pill.setFixedHeight(28)
-        self.top_space_pill.setAlignment(Qt.AlignCenter)
+        self.top_space_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.top_space_pill.setStyleSheet('color: #6ee7b7; background-color: rgba(6,78,59,0.65); border: 1px solid rgba(16,185,129,0.35); border-radius: 14px; padding: 0 12px;')
-        topbar_lay.addWidget(self.top_space_pill, 0, Qt.AlignVCenter)
+        topbar_lay.addWidget(self.top_space_pill, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.cmdk_btn = QPushButton('🔍  快速搜索 / 指令   Ctrl + K')
         self.cmdk_btn.setFont(px_font(12))
         self.cmdk_btn.setFixedHeight(34)
-        self.cmdk_btn.setCursor(Qt.PointingHandCursor)
+        self.cmdk_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.cmdk_btn.setStyleSheet(
             'QPushButton { background-color: #1e293b; color: #cbd5e1; border: 1px solid #334155; border-radius: 8px; padding: 0 12px; font-size: 12px; }'
             'QPushButton:hover { background-color: #334155; color: #ffffff; border-color: #60a5fa; }'
         )
         self.cmdk_btn.clicked.connect(self.open_command_palette)
-        topbar_lay.addWidget(self.cmdk_btn, 0, Qt.AlignVCenter)
+        topbar_lay.addWidget(self.cmdk_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         top_lay.addWidget(self.ui.frame_2)
         top_lay.addWidget(self.ui.Mainframe, 1)
@@ -1130,7 +1130,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         right_scroll = QScrollArea(self.ui.Mainframe)
         right_scroll.setObjectName('rightWorkScrollArea')
         right_scroll.setWidgetResizable(True)
-        right_scroll.setFrameShape(QFrame.NoFrame)
+        right_scroll.setFrameShape(QFrame.Shape.NoFrame)
         right_scroll.setStyleSheet('QScrollArea { background: #f1f5f9; border: none; }')
         self.ui.show_frame.setStyleSheet('background-color: #f1f5f9;')
         self.ui.show_frame.setMinimumSize(900, 680)
@@ -1159,7 +1159,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             btn.setMinimumHeight(46)
             btn.setMaximumHeight(48)
             btn.setFont(px_font(15, True))
-            btn.setCursor(Qt.PointingHandCursor)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setStyleSheet(ui_modern.NAV_ITEM_BASE)
 
         brand_card = QLabel('智慧停车实训平台\nOBB 旋转框 + LPRNet 深度学习')
@@ -1234,7 +1234,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         right_g_l = QVBoxLayout(ie.groupBox)
         right_g_l.setContentsMargins(12, 26, 12, 14)
         right_g_l.setSpacing(8)
-        ie.label_5.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        ie.label_5.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         ie.label_5.setFont(px_font(12, True))
         right_g_l.addWidget(ie.label_5)
         ie.img_crop_label.setMinimumHeight(120)
@@ -1247,7 +1247,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         form_lay.setSpacing(8)
         label_font = _QFont('华文楷体', 12)
         input_font = _QFont('Microsoft YaHei UI', 10)
-        from PyQt5.QtWidgets import QSizePolicy as _QSizePolicy
+        from PyQt6.QtWidgets import QSizePolicy as _QSizePolicy
         label_font = _QFont('Microsoft YaHei UI')
         label_font.setPixelSize(15)
         input_font_px = _QFont('Microsoft YaHei UI')
@@ -1262,13 +1262,13 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             if lbl is not None:
                 lbl.setFont(label_font)
                 lbl.setFixedWidth(166)
-                lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-                lbl.setSizePolicy(_QSizePolicy.Fixed, _QSizePolicy.Fixed)
+                lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+                lbl.setSizePolicy(_QSizePolicy.Policy.Fixed, _QSizePolicy.Policy.Fixed)
             if wgt is not None:
                 wgt.setFont(input_font_px)
                 wgt.setMinimumWidth(120)
                 wgt.setMinimumHeight(30)
-                wgt.setSizePolicy(_QSizePolicy.Expanding, _QSizePolicy.Fixed)
+                wgt.setSizePolicy(_QSizePolicy.Policy.Expanding, _QSizePolicy.Policy.Fixed)
             hbox.setSpacing(8)
             hbox.setStretch(0, 0)
             hbox.setStretch(1, 1)
@@ -1362,6 +1362,11 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         active = getattr(self, '_current_nav_btn', None)
         for b in self._nav_button_list():
             b.setStyleSheet(ui_modern.NAV_ITEM_ACTIVE if b is active else ui_modern.NAV_ITEM_BASE)
+        try:
+            import qt6_fluent_polish
+            qt6_fluent_polish.update_nav_icons(self)
+        except Exception:
+            pass
 
     def btn_click(self, active_btn=None):
         sender = active_btn if isinstance(active_btn, QPushButton) else self.sender()
@@ -1399,6 +1404,11 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
         self.settings_page.on_demo_cleaned = self._on_space_data_changed
         self._update_top_space_pill()
+        try:
+            import qt6_fluent_polish
+            qt6_fluent_polish.apply_qt6_fluent_polish(self)
+        except Exception as _polish_err:
+            print('Fluent polish skipped:', _polish_err)
         self.statusBar().showMessage('提示：Ctrl+K 快速搜索页面/车牌/车位；支持将车辆图片直接拖入录入页或识别页', 10000)
 
     def open_command_palette(self, initial_query=''):
@@ -1406,14 +1416,14 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         if initial_query:
             dlg.search_edit.setText(initial_query)
         if QApplication.instance().platformName() != 'offscreen':
-            dlg.exec_()
+            dlg.exec()
         return dlg
 
     def _show_table_context_menu(self, table, pos):
         menu = QMenu(self)
         act_reset = menu.addAction('恢复默认列宽与列顺序')
         act_select_all = menu.addAction('全选当前表格行')
-        chosen = menu.exec_(table.viewport().mapToGlobal(pos))
+        chosen = menu.exec(table.viewport().mapToGlobal(pos))
         if chosen is act_reset:
             self._reset_table_header_state(table)
         elif chosen is act_select_all:
@@ -1454,7 +1464,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                 real_id = int(row['序号'])
 
                 item_seq = QTableWidgetItem(str(seq))
-                item_seq.setData(Qt.UserRole, real_id)
+                item_seq.setData(Qt.ItemDataRole.UserRole, real_id)
                 item_seq.setFlags(READONLY_FLAGS)
 
                 item_plate = QTableWidgetItem(str(row.get('车辆牌照', '') or ''))
@@ -1494,7 +1504,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                 cell_font.setPixelSize(13)
                 for col_idx, it in enumerate(items):
                     it.setFont(cell_font)
-                    it.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
+                    it.setTextAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
                     if col_idx == RC_COLOR:
                         bg, fg = PLATE_BADGE_COLORS.get(str(plate_color), PLATE_BADGE_COLORS['未知'])
                         it.setBackground(QColor(bg))
@@ -1527,7 +1537,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                 real_id = int(row['序号'])
 
                 item_seq = QTableWidgetItem(str(seq))
-                item_seq.setData(Qt.UserRole, real_id)
+                item_seq.setData(Qt.ItemDataRole.UserRole, real_id)
                 item_seq.setFlags(READONLY_FLAGS)
 
                 item_plate = QTableWidgetItem(str(row.get('车辆牌照', '') or ''))
@@ -1540,12 +1550,12 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
                 photo_path = str(row.get('照片路径', '') or '')
                 item_pic = QTableWidgetItem('无照片' if not photo_path else '')
-                item_pic.setData(Qt.UserRole, photo_path)
+                item_pic.setData(Qt.ItemDataRole.UserRole, photo_path)
                 if photo_path and os.path.exists(photo_path):
                     item_pic.setIcon(QIcon(photo_path))
                     item_pic.setToolTip(photo_path)
                 else:
-                    item_pic.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
+                    item_pic.setTextAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
                     item_pic.setToolTip('未上传照片（录入时照片为选填）')
                 item_pic.setFlags(READONLY_FLAGS)
 
@@ -1573,7 +1583,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                 for col_idx, it in enumerate(items):
                     it.setFont(cell_font)
                     if col_idx != DM_PHOTO or item_pic.text():
-                        it.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
+                        it.setTextAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
                     if col_idx == DM_COLOR:
                         bg, fg = PLATE_BADGE_COLORS.get(str(plate_color), PLATE_BADGE_COLORS['未知'])
                         it.setBackground(QColor(bg))
@@ -1684,10 +1694,10 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         pix_img = tools.cvimg_to_qpiximg(resize_cvimg)
         if current_index == 0:
             self.recognition_page.show_label.setPixmap(pix_img)
-            self.recognition_page.show_label.setAlignment(Qt.AlignCenter)
+            self.recognition_page.show_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         else:
             self.info_entry_page.show_label.setPixmap(pix_img)
-            self.info_entry_page.show_label.setAlignment(Qt.AlignCenter)
+            self.info_entry_page.show_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         if current_index == 0:
             algorithm = self.get_selected_algorithm()
@@ -1710,7 +1720,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             resize_cvimg = cv2.resize(self.cv_img, (self.crop_img_width, self.crop_img_height))
             pix_img = tools.cvimg_to_qpiximg(resize_cvimg)
             self.info_entry_page.img_crop_label.setPixmap(pix_img)
-            self.info_entry_page.img_crop_label.setAlignment(Qt.AlignCenter)
+            self.info_entry_page.img_crop_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             QMessageBox.about(self, '提示', '未检测到车牌，请重新拍照或手动录入车牌号！')
             return
 
@@ -1807,7 +1817,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                 f'车牌 {lisence} 已在白名单中（当前有效期至 {existing.get("expire_date") or "未填写"}）。\n'
                 f'是否用当前填写的颜色、日期、车主信息{"和新照片" if photo_bytes is not None else ""}覆盖更新原资料？'
             )
-            if reply != QMessageBox.Yes:
+            if reply != QMessageBox.StandardButton.Yes:
                 return
 
         photo_path = existing.get('photo_path', '') if existing else ''
@@ -2475,7 +2485,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         resize_cvimg = cv2.resize(preview_img, (self.img_width, self.img_height))
         pix_img = tools.cvimg_to_qpiximg(resize_cvimg)
         self.recognition_page.show_label.setPixmap(pix_img)
-        self.recognition_page.show_label.setAlignment(Qt.AlignCenter)
+        self.recognition_page.show_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         algorithm = self.get_selected_algorithm()
         is_entry = self.recognition_page.entry_radioButton.isChecked()
@@ -2519,7 +2529,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             img_width, img_height = self.get_resize_size(drawn_image)
             resize_cvimg = cv2.resize(drawn_image, (img_width, img_height))
             target_label.setPixmap(tools.cvimg_to_qpiximg(resize_cvimg))
-            target_label.setAlignment(Qt.AlignCenter)
+            target_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
             if source == 'entry':
                 self.org_photo_img = payload.get('image')
@@ -2619,7 +2629,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         for it in items:
             if it is None:
                 continue
-            rid = it.data(Qt.UserRole)
+            rid = it.data(Qt.ItemDataRole.UserRole)
             if rid is None:
                 try:
                     rid = int(it.text())
@@ -2682,7 +2692,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         if open_cnt:
             msg += f'\n\n注意：其中有 {open_cnt} 条为车辆尚未出场的记录，删除后其占用的车位将同步释放！'
         reply = QMessageBox.question(self, '确认删除', msg)
-        if reply != QMessageBox.Yes:
+        if reply != QMessageBox.StandardButton.Yes:
             return
         self.db.delete_records_by_ids(ids)
         self._reload_data_caches()
@@ -2699,7 +2709,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             id_item = table.item(r, DM_SEQ)
             if id_item is None:
                 continue
-            real_id = id_item.data(Qt.UserRole)
+            real_id = id_item.data(Qt.ItemDataRole.UserRole)
             if real_id is None:
                 continue
             plate = self._cell_text(table, r, RC_PLATE)
@@ -2760,7 +2770,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             '不再计入“当前在场车辆/剩余车位”。\n\n'
             '操作前会自动备份数据库，是否继续？'
         )
-        if reply != QMessageBox.Yes:
+        if reply != QMessageBox.StandardButton.Yes:
             return
         try:
             backup_path = self.db.backup_database()
@@ -2817,7 +2827,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             self, '确认删除',
             f'确定要删除以下 {len(ids)} 辆车的登记信息吗？\n{preview}\n（删除后立即生效，关联照片一并清理）'
         )
-        if reply != QMessageBox.Yes:
+        if reply != QMessageBox.StandardButton.Yes:
             return
         photo_paths = self.db.get_registered_photo_paths(ids)
         self.db.delete_registered_by_ids(ids)
@@ -2836,7 +2846,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             id_item = table.item(r, DM_SEQ)
             if id_item is None:
                 continue
-            real_id = id_item.data(Qt.UserRole)
+            real_id = id_item.data(Qt.ItemDataRole.UserRole)
             if real_id is None:
                 continue
             plate = self._cell_text(table, r, DM_PLATE)
@@ -2890,7 +2900,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             self._reload_data_caches()
             return
         dlg = VehicleEditDialog(rec, self)
-        if dlg.exec_() != QDialog.Accepted:
+        if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         vals = dlg.values()
         try:
@@ -2912,10 +2922,10 @@ class MainWindow(QMainWindow,Ui_MainWindow):
 
 
 if __name__ == "__main__":
-    from PyQt5 import QtWidgets, QtGui, QtCore
+    from PyQt6 import QtWidgets, QtGui, QtCore
 
     QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling)  # 自适应分辨率
     app = QApplication(sys.argv)
     win = MainWindow()
     win.show()
-    sys.exit(app.exec_())
+    sys.exit(app.exec())

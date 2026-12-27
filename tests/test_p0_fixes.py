@@ -13,8 +13,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'UIProgram'))
 
-from PyQt5.QtWidgets import QApplication, QMessageBox, QFileDialog
-from PyQt5.QtCore import Qt, QObject, pyqtSignal
+from PyQt6.QtWidgets import QApplication, QMessageBox, QFileDialog
+from PyQt6.QtCore import Qt, QObject, pyqtSignal
 
 from db_manager import DatabaseManager
 from settings import SettingsManager
@@ -163,7 +163,7 @@ class P0MainWindowUITests(unittest.TestCase):
             mock.patch.object(QMessageBox, 'critical', lambda *a, **kw: None),
             mock.patch.object(QMessageBox, 'question', lambda *a, **kw: cls.question_reply),
         ]
-        cls.question_reply = QMessageBox.Yes
+        cls.question_reply = QMessageBox.StandardButton.Yes
         for p in cls._patches:
             p.start()
         cls.win = m.MainWindow()
@@ -181,7 +181,7 @@ class P0MainWindowUITests(unittest.TestCase):
         cls.tmp_ctx.cleanup()
 
     def setUp(self):
-        P0MainWindowUITests.question_reply = QMessageBox.Yes
+        P0MainWindowUITests.question_reply = QMessageBox.StandardButton.Yes
         db = self.win.db
         db.delete_registered_by_ids([r['id'] for r in db.list_registered()])
         db.delete_records_by_ids([r['id'] for r in db.list_records()])
@@ -239,7 +239,7 @@ class P0MainWindowUITests(unittest.TestCase):
 
         p.lineEdit_2.setText('湘B66666')
         p.plateColorComboBox.setCurrentText('黄色')
-        P0MainWindowUITests.question_reply = QMessageBox.Yes
+        P0MainWindowUITests.question_reply = QMessageBox.StandardButton.Yes
         self.win.save_data()
         rec = self.win.db.get_registered('湘B66666')
         self.assertEqual(rec['id'], old_id)
@@ -249,7 +249,7 @@ class P0MainWindowUITests(unittest.TestCase):
         # 选择 No 不更新
         p.lineEdit_2.setText('湘B66666')
         p.plateColorComboBox.setCurrentText('黑色')
-        P0MainWindowUITests.question_reply = QMessageBox.No
+        P0MainWindowUITests.question_reply = QMessageBox.StandardButton.No
         self.win.save_data()
         self.assertEqual(self.win.db.get_registered('湘B66666')['plate_color'], '黄色')
 
@@ -317,7 +317,7 @@ class P0MainWindowUITests(unittest.TestCase):
         self.assertEqual(t.item(0, 1).text(), '湘C10003')
         t.clearSelection()
         t.selectRow(1)  # 选中第二行：湘C10002
-        P0MainWindowUITests.question_reply = QMessageBox.Yes
+        P0MainWindowUITests.question_reply = QMessageBox.StandardButton.Yes
         self.win.del_row_data()
 
         self.assertIsNone(db.get_registered('湘C10002'))
@@ -333,13 +333,13 @@ class P0MainWindowUITests(unittest.TestCase):
         t = self.win.data_manage_page.tableWidget
         t.selectRow(0)
 
-        orig_exec = self.m.VehicleEditDialog.exec_
+        orig_exec = self.m.VehicleEditDialog.exec
         def fake_exec(dlg_self):
             dlg_self.color_combo.setCurrentText('绿色')
             dlg_self.owner_edit.setText('李四')
             dlg_self.phone_edit.setText('13712345678')
-            return self.m.QDialog.Accepted
-        with mock.patch.object(self.m.VehicleEditDialog, 'exec_', fake_exec):
+            return self.m.QDialog.DialogCode.Accepted
+        with mock.patch.object(self.m.VehicleEditDialog, 'exec', fake_exec):
             self.win.change_data()
         rec = db.get_registered('湘E88888')
         self.assertEqual(rec['plate_color'], '绿色')
@@ -406,7 +406,7 @@ class P0MainWindowUITests(unittest.TestCase):
         self.assertFalse(self.win.only_in_park_check.isChecked())
 
         # 界面点击清理超时未出场：先备份再归档
-        P0MainWindowUITests.question_reply = QMessageBox.Yes
+        P0MainWindowUITests.question_reply = QMessageBox.StandardButton.Yes
         self.win.archive_stale_records_ui()
         self.assertEqual(db.count_in_park(), 1)
         self.assertIsNone(db.find_open_entry('湘G00001'))

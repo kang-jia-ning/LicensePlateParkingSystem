@@ -1,5 +1,5 @@
 # coding:utf-8
-from PyQt5 import QtWidgets as qw
+from PyQt6 import QtWidgets as qw
 
 import user_auth
 

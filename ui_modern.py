@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
-"""现代 SaaS 风格 PyQt5 组件库（对标 Sonner / cmdk / input-otp / NumberFlow / Embla / dnd-kit / DayPicker / Dropzone / TanStack / Floating UI）"""
+"""现代 SaaS 风格 PyQt6 组件库（对标 Sonner / cmdk / input-otp / NumberFlow / Embla / dnd-kit / DayPicker / Dropzone / TanStack / Floating UI）"""
 import datetime
 import os
 import random
 import re
 
-from PyQt5.QtCore import Qt, QTimer, QObject, QPoint, QRect, QSize, QPropertyAnimation, QEasingCurve, QDate
-from PyQt5.QtGui import QFont, QCursor, QColor
-from PyQt5.QtWidgets import (
+from PyQt6.QtCore import Qt, QTimer, QObject, QPoint, QRect, QSize, QPropertyAnimation, QEasingCurve, QDate
+from PyQt6.QtGui import QFont, QCursor, QColor
+from PyQt6.QtWidgets import (
     QWidget, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QLineEdit,
     QListWidget, QListWidgetItem, QFrame, QProgressBar, QStackedWidget,
     QGraphicsDropShadowEffect, QApplication, QStyle
@@ -49,9 +49,9 @@ TOAST_THEMES = {
 
 class ToastWidget(QWidget):
     def __init__(self, text, level='info', title=None, duration_ms=3600):
-        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setAttribute(Qt.WA_DeleteOnClose)
+        super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.level = level if level in TOAST_THEMES else 'info'
         theme = TOAST_THEMES[self.level]
         self.duration_ms = max(800, int(duration_ms))
@@ -85,14 +85,14 @@ class ToastWidget(QWidget):
         body_row.setSpacing(10)
 
         icon_lbl = QLabel(theme['icon'])
-        icon_lbl.setAlignment(Qt.AlignCenter)
+        icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         icon_lbl.setFixedSize(32, 32)
         icon_lbl.setFont(px_font(17, True))
         icon_lbl.setStyleSheet(
             f'background-color: {theme["icon_bg"]}; color: {theme["accent"]}; '
             f'border-radius: 16px; border: none;'
         )
-        body_row.addWidget(icon_lbl, 0, Qt.AlignTop)
+        body_row.addWidget(icon_lbl, 0, Qt.AlignmentFlag.AlignTop)
 
         text_col = QVBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
@@ -112,14 +112,14 @@ class ToastWidget(QWidget):
 
         close_btn = QPushButton('×')
         close_btn.setFixedSize(24, 24)
-        close_btn.setCursor(Qt.PointingHandCursor)
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.setFont(px_font(15, True))
         close_btn.setStyleSheet(
             'QPushButton { background: transparent; border: none; color: #94a3b8; padding: 0px; }'
             'QPushButton:hover { color: #334155; background: #e2e8f0; border-radius: 12px; }'
         )
         close_btn.clicked.connect(self.close)
-        body_row.addWidget(close_btn, 0, Qt.AlignTop)
+        body_row.addWidget(close_btn, 0, Qt.AlignmentFlag.AlignTop)
 
         card_lay.addLayout(body_row)
 
@@ -173,10 +173,10 @@ class ToastManager(QObject):
 
     def eventFilter(self, obj, event):
         if obj is self.main_window:
-            from PyQt5.QtCore import QEvent
-            if event.type() in (QEvent.Resize, QEvent.Move):
+            from PyQt6.QtCore import QEvent
+            if event.type() in (QEvent.Type.Resize, QEvent.Type.Move):
                 self.reposition()
-            elif event.type() == QEvent.WindowStateChange:
+            elif event.type() == QEvent.Type.WindowStateChange:
                 if self.main_window.isMinimized():
                     for t in list(self.toasts):
                         t.hide()
@@ -234,7 +234,7 @@ class ToastManager(QObject):
                 t.move(start)
                 anim = QPropertyAnimation(t, b'pos', t)
                 anim.setDuration(240)
-                anim.setEasingCurve(QEasingCurve.OutCubic)
+                anim.setEasingCurve(QEasingCurve.Type.OutCubic)
                 anim.setStartValue(start)
                 anim.setEndValue(target)
                 anim.start()
@@ -261,8 +261,8 @@ class CommandPalette(QDialog):
         super().__init__(win)
         self.win = win
         self.setWindowTitle('快速搜索与命令面板')
-        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setModal(True)
 
         outer = QVBoxLayout(self)
@@ -310,7 +310,7 @@ class CommandPalette(QDialog):
         lay.addLayout(input_wrap)
 
         sep = QFrame()
-        sep.setFrameShape(QFrame.HLine)
+        sep.setFrameShape(QFrame.Shape.HLine)
         sep.setStyleSheet('border: none; border-top: 1px solid #e2e8f0;')
         lay.addWidget(sep)
 
@@ -337,31 +337,31 @@ class CommandPalette(QDialog):
         self.search_edit.setFocus()
 
     def eventFilter(self, obj, event):
-        from PyQt5.QtCore import QEvent
-        from PyQt5.QtGui import QKeyEvent
-        if obj is self.search_edit and event.type() == QEvent.KeyPress:
+        from PyQt6.QtCore import QEvent
+        from PyQt6.QtGui import QKeyEvent
+        if obj is self.search_edit and event.type() == QEvent.Type.KeyPress:
             key = event.key()
-            if key == Qt.Key_Down:
+            if key == Qt.Key.Key_Down:
                 nxt = min(self.result_list.count() - 1, self.result_list.currentRow() + 1)
                 if nxt >= 0:
                     self.result_list.setCurrentRow(nxt)
                 return True
-            if key == Qt.Key_Up:
+            if key == Qt.Key.Key_Up:
                 prv = max(0, self.result_list.currentRow() - 1)
                 if self.result_list.count() > 0:
                     self.result_list.setCurrentRow(prv)
                 return True
-            if key in (Qt.Key_Return, Qt.Key_Enter):
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
                 self.execute_current()
                 return True
     # noqa: E302
-        if obj is self.search_edit and event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:
+        if obj is self.search_edit and event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
             self.reject()
             return True
         return super().eventFilter(obj, event)
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key_Escape:
+        if event.key() == Qt.Key.Key_Escape:
             self.reject()
             return
         super().keyPressEvent(event)
@@ -448,7 +448,7 @@ class CommandPalette(QDialog):
         self.result_list.clear()
         for title, sub, cb in items[:20]:
             it = QListWidgetItem(f'{title}\n{sub}')
-            it.setData(Qt.UserRole, cb)
+            it.setData(Qt.ItemDataRole.UserRole, cb)
             it.setSizeHint(QSize(200, 56))
             self.result_list.addItem(it)
         if self.result_list.count() > 0:
@@ -457,7 +457,7 @@ class CommandPalette(QDialog):
     def _run_item(self, item):
         if item is None:
             return False
-        cb = item.data(Qt.UserRole)
+        cb = item.data(Qt.ItemDataRole.UserRole)
         self.accept()
         if callable(cb):
             cb()
@@ -486,7 +486,7 @@ class _OtpSlotEdit(QLineEdit):
         self.parent_widget = parent_widget
         self.idx = idx
         self.setMaxLength(1)
-        self.setAlignment(Qt.AlignCenter)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setFixedSize(44, 50)
         self.setFont(px_font(20, True))
         self.setStyleSheet(
@@ -495,15 +495,15 @@ class _OtpSlotEdit(QLineEdit):
         )
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key_Backspace and not self.text():
+        if event.key() == Qt.Key.Key_Backspace and not self.text():
             if self.idx > 0:
                 prev = self.parent_widget.slots[self.idx - 1]
                 prev.clear()
                 prev.setFocus()
                 event.accept()
                 return
-        from PyQt5.QtGui import QKeySequence
-        if event.matches(QKeySequence.Paste):
+        from PyQt6.QtGui import QKeySequence
+        if event.matches(QKeySequence.StandardKey.Paste):
             clip = QApplication.clipboard().text().strip()
             if len(clip) >= 2:
                 self.parent_widget.distribute(clip)
@@ -665,17 +665,17 @@ class FileDropHandler(QObject):
                 self._orig_tip = None
 
     def eventFilter(self, obj, event):
-        from PyQt5.QtCore import QEvent
+        from PyQt6.QtCore import QEvent
         if obj is self.target:
-            if event.type() == QEvent.DragEnter:
+            if event.type() == QEvent.Type.DragEnter:
                 if self._extract_file(event):
                     self._set_active(True)
                     event.acceptProposedAction()
                     return True
-            elif event.type() == QEvent.DragLeave:
+            elif event.type() == QEvent.Type.DragLeave:
                 self._set_active(False)
                 return True
-            elif event.type() == QEvent.Drop:
+            elif event.type() == QEvent.Type.Drop:
                 path = self._extract_file(event)
                 self._set_active(False)
                 if path:
@@ -691,10 +691,10 @@ class HoverInfoCard(QWidget):
     """跟随光标的浮层信息卡：自动检测屏幕可用边缘，右侧/底部不够时向左/上方翻转（flip）并 clamp 在屏幕内"""
 
     def __init__(self):
-        super().__init__(None, Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        super().__init__(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(4, 4, 4, 8)
@@ -716,7 +716,7 @@ class HoverInfoCard(QWidget):
         top.addWidget(self.title_lbl, 1)
         self.badge_lbl = QLabel()
         self.badge_lbl.setFont(px_font(11, True))
-        self.badge_lbl.setAlignment(Qt.AlignCenter)
+        self.badge_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.badge_lbl.setFixedHeight(22)
         top.addWidget(self.badge_lbl)
         lay.addLayout(top)
@@ -863,7 +863,7 @@ class PromoCarousel(QWidget):
         for i in range(len(self.SLIDES)):
             b = QPushButton()
             b.setFixedHeight(8)
-            b.setCursor(Qt.PointingHandCursor)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(lambda _=False, idx=i: self.go_to_slide(idx))
             cb_lay.addWidget(b)
             self.dot_btns.append(b)
@@ -873,7 +873,7 @@ class PromoCarousel(QWidget):
         for btn in (self.btn_prev, self.btn_next):
             btn.setFixedSize(34, 30)
             btn.setFont(px_font(20, True))
-            btn.setCursor(Qt.PointingHandCursor)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setStyleSheet(
                 'QPushButton { background: rgba(255,255,255,0.1); color: #ffffff; border: none; border-radius: 7px; padding: 0; }'
                 'QPushButton:hover { background: rgba(255,255,255,0.24); }'

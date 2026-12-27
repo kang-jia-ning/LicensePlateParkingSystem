@@ -14,8 +14,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'UIProgram'))
 
-from PyQt5.QtWidgets import QApplication, QMessageBox, QFileDialog
-from PyQt5.QtCore import Qt
+from PyQt6.QtWidgets import QApplication, QMessageBox, QFileDialog
+from PyQt6.QtCore import Qt
 
 from db_manager import DatabaseManager
 from settings import SettingsManager
@@ -442,7 +442,7 @@ class P1MainWindowUITests(unittest.TestCase):
             cls.warnings.append(str(msg))
             return None
 
-        cls.question_reply = QMessageBox.Yes
+        cls.question_reply = QMessageBox.StandardButton.Yes
         cls._patches = [
             mock.patch.object(m, 'DatabaseManager', TestDB),
             mock.patch.object(m, 'SettingsManager', TestSM),
@@ -473,7 +473,7 @@ class P1MainWindowUITests(unittest.TestCase):
         cls.tmp_ctx.cleanup()
 
     def setUp(self):
-        P1MainWindowUITests.question_reply = QMessageBox.Yes
+        P1MainWindowUITests.question_reply = QMessageBox.StandardButton.Yes
         P1MainWindowUITests.warnings.clear()
         db = self.win.db
         db.delete_registered_by_ids([r['id'] for r in db.list_registered()])
@@ -528,8 +528,8 @@ class P1MainWindowUITests(unittest.TestCase):
         t.selectRow(0)
         def fake_exec(dlg_self):
             dlg_self.fixed_space_edit.setText('B2-A-020')
-            return m.QDialog.Accepted
-        with mock.patch.object(m.VehicleEditDialog, 'exec_', fake_exec):
+            return m.QDialog.DialogCode.Accepted
+        with mock.patch.object(m.VehicleEditDialog, 'exec', fake_exec):
             self.win.change_data()
         self.assertEqual(self.win.db.get_registered('湘A55555')['fixed_space_no'], 'B2-A-020')
 

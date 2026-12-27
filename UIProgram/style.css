@@ -160,8 +160,9 @@ QTableWidget {
     border: 1px solid #e2e8f0;
     border-radius: 8px;
     background-color: #ffffff;
-    alternate-background-color: #f8fafc;
-    gridline-color: #f1f5f9;
+    alternate-background-color: #ffffff;
+    gridline-color: #eef2f7;
+    color: #1e293b;
     font-size: 13px;
     font-family: "Microsoft YaHei UI";
     selection-background-color: #dbeafe;

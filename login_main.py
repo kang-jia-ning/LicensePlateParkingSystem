@@ -6,8 +6,8 @@ sys.path.append('UIProgram')
 
 from login_functions import Loginfunctions
 from UIProgram.LoginWin import Ui_LoginWin
-from PyQt5.QtWidgets import QMainWindow, QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox
-from PyQt5.QtCore import Qt
+from PyQt6.QtWidgets import QMainWindow, QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox, QLineEdit
+from PyQt6.QtCore import Qt
 import os
 import Config
 import user_auth
@@ -15,7 +15,7 @@ from main import MainWindow
 import ui_dialogs
 ui_dialogs.install()
 from ui_modern import PromoCarousel, px_font
-from PyQt5 import QtCore
+from PyQt6 import QtCore
 
 
 class LoginMainWin(QMainWindow, Ui_LoginWin):
@@ -96,7 +96,7 @@ class LoginMainWin(QMainWindow, Ui_LoginWin):
         lbl_p.setStyleSheet('color: #334155; font-weight: bold;')
         r_lay.addWidget(lbl_p)
         r_lay.addWidget(self._style_input(self.ui.lineEditPassword, '请输入密码'))
-        self.ui.lineEditPassword.setEchoMode(self.ui.lineEditPassword.Password)
+        self.ui.lineEditPassword.setEchoMode(QLineEdit.EchoMode.Password)
         self.ui.lineEditPassword.returnPressed.connect(self.ui.loginBtn.click)
 
         self.chk_show_pwd = QCheckBox('显示密码')
@@ -110,14 +110,14 @@ class LoginMainWin(QMainWindow, Ui_LoginWin):
         btn_row.setSpacing(12)
         self.ui.loginBtn.setFont(px_font(15, True))
         self.ui.loginBtn.setMinimumHeight(44)
-        self.ui.loginBtn.setCursor(Qt.PointingHandCursor)
+        self.ui.loginBtn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.ui.loginBtn.setStyleSheet(
             'QPushButton { background-color: #2563eb; color: #ffffff; border: none; border-radius: 8px; font-size: 15px; font-weight: bold; }'
             'QPushButton:hover { background-color: #1d4ed8; } QPushButton:pressed { background-color: #1e40af; }'
         )
         self.ui.registerBtn.setFont(px_font(14, True))
         self.ui.registerBtn.setMinimumHeight(44)
-        self.ui.registerBtn.setCursor(Qt.PointingHandCursor)
+        self.ui.registerBtn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.ui.registerBtn.setStyleSheet(
             'QPushButton { background-color: #ffffff; color: #2563eb; border: 1px solid #93c5fd; border-radius: 8px; font-size: 14px; font-weight: bold; }'
             'QPushButton:hover { background-color: #eff6ff; }'
@@ -135,7 +135,7 @@ class LoginMainWin(QMainWindow, Ui_LoginWin):
         r_lay.addStretch(1)
         root.addWidget(right_panel, 9)
 
-        screen = QApplication.desktop().availableGeometry()
+        screen = QApplication.primaryScreen().availableGeometry()
         self.move(max(0, (screen.width() - self.width()) // 2 + screen.left()),
                   max(0, (screen.height() - self.height()) // 2 + screen.top()))
 
@@ -154,7 +154,7 @@ class LoginMainWin(QMainWindow, Ui_LoginWin):
 
     def _toggle_pwd_echo(self, checked):
         self.ui.lineEditPassword.setEchoMode(
-            self.ui.lineEditPassword.Normal if checked else self.ui.lineEditPassword.Password
+            QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
         )
 
     def closeEvent(self, event):
@@ -189,4 +189,4 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     win = LoginMainWin()
     win.show()
-    sys.exit(app.exec_())
+    sys.exit(app.exec())

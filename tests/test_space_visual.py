@@ -12,7 +12,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'UIProgram'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 
-from PyQt5.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from db_manager import DatabaseManager
 from settings import SettingsManager
@@ -33,7 +33,7 @@ class TestSpaceVisualPage(unittest.TestCase):
             mock.patch.object(QMessageBox, 'information', lambda *a, **kw: None),
             mock.patch.object(QMessageBox, 'warning', lambda *a, **kw: None),
             mock.patch.object(QMessageBox, 'critical', lambda *a, **kw: None),
-            mock.patch.object(QMessageBox, 'question', lambda *a, **kw: QMessageBox.Yes),
+            mock.patch.object(QMessageBox, 'question', lambda *a, **kw: QMessageBox.StandardButton.Yes),
         ]
         for p in cls._msg_patches:
             p.start()
@@ -289,7 +289,7 @@ class TestSpacePageMainWindowIntegration(unittest.TestCase):
             mock.patch.object(QMessageBox, 'information', lambda *a, **kw: None),
             mock.patch.object(QMessageBox, 'warning', lambda *a, **kw: None),
             mock.patch.object(QMessageBox, 'critical', lambda *a, **kw: None),
-            mock.patch.object(QMessageBox, 'question', lambda *a, **kw: QMessageBox.Yes),
+            mock.patch.object(QMessageBox, 'question', lambda *a, **kw: QMessageBox.StandardButton.Yes),
         ]
         for p in cls._patches:
             p.start()
