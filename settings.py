@@ -20,6 +20,8 @@ DEFAULT_SETTINGS = {
     'udp_client_port': getattr(Config, 'UDP_CLIENT_PORT', 65319),
     'recognition_cooldown_seconds': 10,
     'default_algorithm_index': 3,
+    'esp32_enabled': True,
+    'esp32_port': '',
 }
 
 _NON_NEGATIVE_INTS = {'free_minutes', 'recognition_cooldown_seconds'}
@@ -78,7 +80,10 @@ def _validate_settings(raw):
         if key in raw and isinstance(raw[key], str) and raw[key].strip():
             validated[key] = raw[key].strip()
 
-    for key in ('access_control_enabled', 'allow_unregistered_entry'):
+    if 'esp32_port' in raw and isinstance(raw['esp32_port'], str):
+        validated['esp32_port'] = raw['esp32_port'].strip().upper()
+
+    for key in ('access_control_enabled', 'allow_unregistered_entry', 'esp32_enabled'):
         if key in raw:
             validated[key] = bool(raw[key])
 

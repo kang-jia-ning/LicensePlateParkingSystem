@@ -54,6 +54,7 @@ from plate_validate import validate_plate, plate_reason
 import ui_dialogs
 ui_dialogs.install()
 from inference_worker import RecognitionThreadManager
+from esp32_gate_link import Esp32GateLink
 from voice import VoiceAnnouncer
 from ui_extensions import (
     StatsPage, SettingsPage, attach_whitelist_buttons, NAV_BTN_STYLE
@@ -388,6 +389,15 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             client_ip=udp_cfg['udp_client_ip'], client_port=udp_cfg['udp_client_port'],
         )
         self.init_udp_server()
+        # ESP32 道闸（OLED + SG90）串口桥接；未插板时自动离线，不影响主程序
+        self.esp32 = Esp32GateLink(
+            port=udp_cfg.get('esp32_port', ''),
+            enabled=udp_cfg.get('esp32_enabled', True),
+        )
+        if self.esp32.online:
+            self.statusBar().showMessage(f'ESP32 道闸已连接: {self.esp32.port}', 8000)
+        else:
+            logger.info('ESP32 道闸未在线（未插板或串口未配置），可在系统设置页配置 COM 口。')
         # 连接算法切换信号
         self.setup_algorithm_switching()
         # 加载css渲染效果
@@ -459,6 +469,12 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             # 获取当前识别的车牌号，如果没有则使用空字符串
             current_plate = getattr(self, 'res', '') or ''
             success = self.udp_server.open_gate(current_plate)
+            try:
+                esp32 = getattr(self, 'esp32', None)
+                if esp32 is not None and esp32.open_gate(current_plate):
+                    self.statusBar().showMessage(f'ESP32 道闸({esp32.port})手动抬杆', 5000)
+            except Exception:
+                logger.exception("ESP32 手动抬杆失败")
             if success:
                 print(f"手动开启闸门指令已发送，车牌: {current_plate}")
                 self.show_gate_control_message("开启闸门指令已发送", f"车牌号: {current_plate if current_plate else '无'}", "information")
@@ -474,6 +490,12 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             # 获取当前识别的车牌号，如果没有则使用空字符串
             current_plate = getattr(self, 'res', '') or ''
             success = self.udp_server.close_gate(current_plate)
+            try:
+                esp32 = getattr(self, 'esp32', None)
+                if esp32 is not None and esp32.close_gate(current_plate):
+                    self.statusBar().showMessage(f'ESP32 道闸({esp32.port})手动落杆', 5000)
+            except Exception:
+                logger.exception("ESP32 手动落杆失败")
             if success:
                 print(f"手动关闭闸门指令已发送，车牌: {current_plate}")
                 self.show_gate_control_message("关闭闸门指令已发送", f"车牌号: {current_plate if current_plate else '无'}", "information")
@@ -489,6 +511,12 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             # 获取当前识别的车牌号，如果没有则使用空字符串
             current_plate = getattr(self, 'res', '') or ''
             success = self.udp_server.stop_gate(current_plate)
+            try:
+                esp32 = getattr(self, 'esp32', None)
+                if esp32 is not None and esp32.stop_gate():
+                    self.statusBar().showMessage(f'ESP32 道闸({esp32.port})停止保持', 5000)
+            except Exception:
+                logger.exception("ESP32 停止道闸失败")
             if success:
                 print(f"手动停止闸门指令已发送，车牌: {current_plate}")
                 self.show_gate_control_message("停止闸门指令已发送", f"车牌号: {current_plate if current_plate else '无'}", "information")
@@ -673,6 +701,16 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                 udp.open_gate(decision.plate_number, duration_arg)
             elif decision.should_close_gate:
                 udp.close_gate(decision.plate_number)
+
+        # 同步决策到 ESP32 道闸（OLED 显示 + 舵机抬落杆）
+        try:
+            esp32 = getattr(self, 'esp32', None)
+            if esp32 is not None:
+                ok = esp32.send_decision(decision)
+                if ok:
+                    self.statusBar().showMessage(f'ESP32 道闸({esp32.port})已同步: {decision.plate_number}', 5000)
+        except Exception:
+            logger.exception("下发 ESP32 道闸失败")
 
         self.speak_text(decision.voice_text)
         self._reload_data_caches()
@@ -1296,6 +1334,20 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         if hasattr(self.recognition_page, 'algorithm_combobox'):
             self.recognition_page.algorithm_combobox.setCurrentIndex(int(new_settings.get('default_algorithm_index', 3)))
         self.stats_page.refresh()
+        # ESP32 串口参数保存后立即热重连，无需重启软件
+        esp32 = getattr(self, 'esp32', None)
+        if esp32 is not None:
+            try:
+                esp32.reconfigure(
+                    port=new_settings.get('esp32_port', ''),
+                    enabled=new_settings.get('esp32_enabled', True),
+                )
+                if esp32.online:
+                    self.statusBar().showMessage(f'ESP32 道闸已连接: {esp32.port}', 8000)
+                elif new_settings.get('esp32_enabled', True):
+                    self.statusBar().showMessage('ESP32 道闸未连接，请检查 COM 口与 USB 连接', 8000)
+            except Exception as e:
+                logger.exception(f"ESP32 串口重连异常: {e}")
 
     def time_show_fun(self):
         pass
@@ -2675,6 +2727,11 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         try:
             if hasattr(self, 'udp_server'):
                 self.udp_server.stop_server()
+        except Exception:
+            pass
+        try:
+            if getattr(self, 'esp32', None) is not None:
+                self.esp32.close()
         except Exception:
             pass
         event.accept()

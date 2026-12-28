@@ -551,9 +551,40 @@ class SettingsPage(QWidget):
         alg_form.addRow(alg_tip)
         grid.addWidget(alg_box, 1, 1)
 
+        # 5. ESP32 道闸串口卡片（OLED + SG90）
+        esp_box = self._make_card('ESP32 道闸联动（USB 串口）')
+        esp_form = self._make_form(esp_box)
+        self.chk_esp32_enabled = QCheckBox('启用 ESP32 道闸（OLED 显示 + SG90 舵机抬落杆）')
+        self.chk_esp32_enabled.setFont(px_font(13))
+        self.chk_esp32_enabled.setStyleSheet(
+            'QCheckBox { font-family: "Microsoft YaHei UI"; font-size: 13px; color: #1e293b; background: transparent; }'
+        )
+        self.combo_esp32_port = self._prep_input(QComboBox())
+        self.combo_esp32_port.setEditable(True)
+        self.btn_esp32_refresh = QPushButton('刷新串口')
+        self.btn_esp32_refresh.setMinimumHeight(32)
+        self.btn_esp32_refresh.clicked.connect(lambda: self._populate_esp32_ports(self._selected_esp32_port()))
+        port_row = QHBoxLayout()
+        port_row.setSpacing(8)
+        port_row.setContentsMargins(0, 0, 0, 0)
+        port_row.addWidget(self.combo_esp32_port, 1)
+        port_row.addWidget(self.btn_esp32_refresh)
+        port_widget = QWidget()
+        port_widget.setStyleSheet('background: transparent;')
+        port_widget.setLayout(port_row)
+        esp_form.addRow(self.chk_esp32_enabled)
+        esp_form.addRow(self._make_label('ESP32 串口'), port_widget)
+        esp_tip = QLabel('说明：默认「自动识别」优先匹配 CH340 串口；保存后立即连接生效（不用重启），未插板时自动离线。')
+        esp_tip.setWordWrap(True)
+        esp_tip.setFont(px_font(12))
+        esp_tip.setStyleSheet('color: #64748b; line-height: normal; padding-top: 2px; background: transparent;')
+        esp_form.addRow(esp_tip)
+        grid.addWidget(esp_box, 2, 0, 1, 2)
+
         root.addLayout(grid)
         self.cards_grid = grid
         self.fee_box, self.park_box, self.net_box, self.alg_box = fee_box, park_box, net_box, alg_box
+        self.esp_box = esp_box
         self._build_demo_clean_panel(root)
         root.addStretch(1)
 
@@ -618,18 +649,18 @@ class SettingsPage(QWidget):
 
     def _layout_cards(self, compact):
         """根据可用宽度在双列网格与单列全宽流式之间切换，保证窄窗口下标签和提示框绝不挤压截断"""
-        cards = (self.fee_box, self.park_box, self.net_box, self.alg_box)
-        targets = [(i, 0, 1, 2) for i in range(4)] if compact else [
-            (0, 0, 1, 1), (0, 1, 1, 1), (1, 0, 1, 1), (1, 1, 1, 1)
+        cards = (self.fee_box, self.park_box, self.net_box, self.alg_box, self.esp_box)
+        targets = [(i, 0, 1, 2) for i in range(5)] if compact else [
+            (0, 0, 1, 1), (0, 1, 1, 1), (1, 0, 1, 1), (1, 1, 1, 1), (2, 0, 1, 2)
         ]
         for w, (row, col, rs, cs) in zip(cards, targets):
             item = self.cards_grid.itemAtPosition(row, col)
             current = self.cards_grid.getItemPosition(self.cards_grid.indexOf(w)) if self.cards_grid.indexOf(w) >= 0 else None
             if current != (row, col, rs, cs):
                 self.cards_grid.addWidget(w, row, col, rs, cs)
-        for r in range(6):
+        for r in range(7):
             self.cards_grid.setRowStretch(r, 0)
-        self.cards_grid.setRowStretch(4 if compact else 2, 1)
+        self.cards_grid.setRowStretch(5 if compact else 3, 1)
         self.updateGeometry()
 
     def resizeEvent(self, event):
@@ -755,7 +786,41 @@ class SettingsPage(QWidget):
         self.edit_client_ip.setText(str(s['udp_client_ip']))
         self.spin_client_port.setValue(int(s['udp_client_port']))
         self.combo_default_alg.setCurrentIndex(int(s.get('default_algorithm_index', 3)))
+        self.chk_esp32_enabled.setChecked(bool(s.get('esp32_enabled', True)))
+        self._populate_esp32_ports(s.get('esp32_port', ''))
         self._update_fee_hint()
+
+    def _populate_esp32_ports(self, selected=''):
+        """刷新串口下拉框，并尽量保持当前选中端口不变。"""
+        from esp32_gate_link import list_usb_serial_ports
+        selected = (selected or '').strip().upper()
+        self.combo_esp32_port.blockSignals(True)
+        self.combo_esp32_port.clear()
+        self.combo_esp32_port.addItem('自动识别（优先 CH340）', '')
+        for dev, desc in list_usb_serial_ports():
+            self.combo_esp32_port.addItem(f'{dev}  ({desc})', dev)
+        idx = self.combo_esp32_port.findData(selected) if selected else 0
+        if idx >= 0:
+            self.combo_esp32_port.setCurrentIndex(idx)
+        elif selected:
+            self.combo_esp32_port.setCurrentIndex(0)
+            self.combo_esp32_port.setEditText(selected)
+        else:
+            self.combo_esp32_port.setCurrentIndex(0)
+        self.combo_esp32_port.blockSignals(False)
+
+    def _selected_esp32_port(self):
+        cur_text = self.combo_esp32_port.currentText().strip()
+        item_text = self.combo_esp32_port.itemText(self.combo_esp32_port.currentIndex()).strip()
+        if cur_text and cur_text != item_text:
+            # 用户在可编辑下拉框中手动输入（如 COM6）
+            token = cur_text.split()[0].upper()
+            return token if token.startswith('COM') else ''
+        data = self.combo_esp32_port.currentData()
+        if data:
+            return str(data).strip().upper()
+        token = cur_text.split()[0].upper() if cur_text else ''
+        return token if token.startswith('COM') else ''
 
     def save_settings(self):
         old = dict(self.settings_mgr.settings)
@@ -772,12 +837,14 @@ class SettingsPage(QWidget):
             'udp_client_ip': self.edit_client_ip.text().strip(),
             'udp_client_port': self.spin_client_port.value(),
             'default_algorithm_index': self.combo_default_alg.currentIndex(),
+            'esp32_enabled': self.chk_esp32_enabled.isChecked(),
+            'esp32_port': self._selected_esp32_port(),
         }
         saved = self.settings_mgr.save(new_values)
         if self.on_saved is not None:
             self.on_saved(old, saved)
         self._update_fee_hint()
-        QMessageBox.information(self, '设置已保存', '参数已保存并立即生效。\n（若修改了 UDP 网络参数，请重启软件使通信端口生效）')
+        QMessageBox.information(self, '设置已保存', '参数已保存并立即生效。\n（ESP32 串口保存后立即连接；UDP 网络参数需重启软件生效）')
 
     def reset_defaults(self):
         self.settings_mgr.reset_defaults()
