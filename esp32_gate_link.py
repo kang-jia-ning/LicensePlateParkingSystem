@@ -114,32 +114,44 @@ class Esp32GateLink:
             self._connect()
 
     # ---------- 内部 ----------
-    def _connect(self):
-        """调用方须持有 self._lock。"""
+    def _connect(self, retries=4):
+        """调用方须持有 self._lock。CH340 关闭后驱动释放有延迟，失败需间隔重试。"""
         if not self.enabled or self._closed:
             return False
-        if not self.port:
-            self.port = _detect_port()
-        if not self.port:
-            self.online = False
-            return False
-        try:
-            ser = Serial(self.port, self.baud, timeout=0.05)
-            # 等待 ESP32 复位与 OLED/舵机初始化完成，避免首条指令在启动阶段丢失
-            time.sleep(self.BOOT_SETTLE_SECONDS)
+        last_err = None
+        for attempt in range(max(1, retries)):
+            target = self.port or _detect_port()
+            if not target:
+                self.online = False
+                return False
             try:
-                ser.reset_input_buffer()
-            except Exception:
-                pass
-            self._ser = ser
-            self.online = True
-            logger.info("ESP32 道闸串口已连接: %s", self.port)
-            return True
-        except Exception as e:  # 串口被占用 / 驱动未装 / 设备未插
-            self._ser = None
-            self.online = False
-            logger.warning("ESP32 串口连接失败(%s): %s", self.port, e)
-            return False
+                ser = Serial(target, self.baud, timeout=0.05)
+                # 等待 ESP32 复位与 OLED/舵机初始化完成，避免首条指令在启动阶段丢失
+                time.sleep(self.BOOT_SETTLE_SECONDS)
+                try:
+                    ser.reset_input_buffer()
+                except Exception:
+                    pass
+                self.port = target
+                self._ser = ser
+                self.online = True
+                logger.info("ESP32 道闸串口已连接: %s", self.port)
+                return True
+            except Exception as e:  # 串口被占用 / 驱动未释放完 / 设备未插
+                last_err = e
+                self._ser = None
+                self.online = False
+                logger.warning("ESP32 串口连接失败(%s, 第%d次): %s", target, attempt + 1, e)
+                # PermissionError 常见原因：刚关闭驱动未释放（重试可恢复）或被其他软件占用（重试无效）
+                err_no = getattr(e, "errno", None) or getattr(getattr(e, "args", [None])[0], "errno", None)
+                is_busy = isinstance(e, PermissionError) or err_no == 13 or "拒绝访问" in str(e) or "Access is denied" in str(e)
+                if is_busy and attempt < retries - 1:
+                    # 驱动释放延迟通常 0.5~1.5s 内恢复；间隔 1.0s 重试，共覆盖约 3s
+                    time.sleep(1.0)
+                    continue
+                break
+        logger.warning("ESP32 串口最终连接失败(%s): %s", self.port, last_err)
+        return False
 
     def _drop_serial(self):
         try:
@@ -178,10 +190,14 @@ class Esp32GateLink:
         """运行时修改开关或串口号（设置页保存时调用），立即生效。"""
         with self._lock:
             self._drop_serial()
+            self._closed = False
             self.enabled = bool(enabled) and _SERIAL_AVAILABLE
             self.port = (port or "").strip().upper()
             if self.enabled:
-                self._connect()
+                # 先等 CH340 驱动释放旧句柄再打开，避免刚关就报复活拒绝访问
+                time.sleep(0.6)
+                self._connect(retries=4)
+            return self.online
 
     def send_decision(self, decision):
         """把业务决策下发给 ESP32。decision 为 business_service.Decision 实例。"""
