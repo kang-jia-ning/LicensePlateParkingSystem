@@ -17,31 +17,51 @@ class PlateRecognitionWorker(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._busy = False
+        self._pending_user = None
         self._state_lock = threading.Lock()
 
     def is_busy(self):
         with self._state_lock:
             return self._busy
 
-    def submit(self, image_bgr, algorithm, source, is_entry=True, file_path=''):
-        """投递一帧/一张图到后台推理。若上一帧仍在推理则直接丢弃，避免队列积压。"""
+    def submit(self, image_bgr, algorithm, source, is_entry=True, file_path='', force=False):
+        """投递一帧/一张图到后台推理。
+        摄像头/视频连续帧在推理忙时直接丢弃避免队列积压；
+        force=True（用户主动选图、拖拽、拍照或切换模型重识别）在忙时写入单槽优先队列，
+        当前帧跑完立即执行最新一条用户任务，绝不静默丢失。
+        """
         if image_bgr is None:
             return False
-        with self._state_lock:
-            if self._busy:
-                return False
-            self._busy = True
         task = {
             'image': image_bgr.copy(),
             'algorithm': algorithm,
             'source': source,
             'is_entry': bool(is_entry),
             'file_path': file_path,
+            'force': bool(force),
         }
+        with self._state_lock:
+            if self._busy:
+                if force:
+                    self._pending_user = task
+                    return True
+                return False
+            self._busy = True
         self.task_requested.emit(task)
         return True
 
     def _run_task(self, task):
+        current = task
+        while current is not None:
+            self._run_single(current)
+            with self._state_lock:
+                nxt = self._pending_user
+                self._pending_user = None
+                if nxt is None:
+                    self._busy = False
+            current = nxt
+
+    def _run_single(self, task):
         payload = {
             'image': task['image'],
             'drawn_image': task['image'],
@@ -55,6 +75,7 @@ class PlateRecognitionWorker(QObject):
             'source': task['source'],
             'is_entry': task['is_entry'],
             'file_path': task.get('file_path', ''),
+            'algorithm': task.get('algorithm', ''),
             'perf': {},
         }
         try:
@@ -94,9 +115,8 @@ class PlateRecognitionWorker(QObject):
                 self.status.emit('未识别到车牌')
         except Exception as e:
             self.error.emit(str(e))
-        finally:
-            with self._state_lock:
-                self._busy = False
+            self.finished.emit(payload)
+        else:
             self.finished.emit(payload)
 
 
@@ -112,8 +132,8 @@ class RecognitionThreadManager(QObject):
         self.worker.task_requested.connect(self.worker._run_task, Qt.ConnectionType.QueuedConnection)
         self.thread.start()
 
-    def submit(self, image_bgr, algorithm, source, is_entry=True, file_path=''):
-        return self.worker.submit(image_bgr, algorithm, source, is_entry, file_path)
+    def submit(self, image_bgr, algorithm, source, is_entry=True, file_path='', force=False):
+        return self.worker.submit(image_bgr, algorithm, source, is_entry, file_path, force=force)
 
     @property
     def finished_signal(self):

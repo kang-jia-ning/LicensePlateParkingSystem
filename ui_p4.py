@@ -11,7 +11,7 @@ import datetime
 import cv2
 import numpy as np
 from PyQt6.QtCore import QObject, Qt, QTimer, QEvent, pyqtSignal, QRectF
-from PyQt6.QtGui import QColor, QImage, QPixmap
+from PyQt6.QtGui import QColor, QImage, QPixmap, QFont
 from PyQt6.QtWidgets import (
     QWidget, QFrame, QPushButton, QLabel, QVBoxLayout, QHBoxLayout, QGroupBox,
     QButtonGroup, QDialog, QSizePolicy,
@@ -483,7 +483,7 @@ class RecPagePerfEnhancer(QObject):
         self.btn_zoom.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_zoom.setStyleSheet(
             'QPushButton { background-color: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; '
-            'border-radius: 7px; padding: 4px 12px; font-size: 12px; font-weight: 600; }'
+            'border-radius: 7px; padding: 0px 10px; min-height: 0px; font-size: 12px; font-weight: 600; }'
             'QPushButton:hover { background-color: #dbeafe; }'
         )
         self.btn_zoom.clicked.connect(self.open_zoom_dialog)
@@ -662,6 +662,13 @@ class RecPagePerfEnhancer(QObject):
                      p.algorithm_widget, p.processing_widget):
             wrap.setStyleSheet('background: transparent;')
 
+        # 识别结果卡片：只读标签统一无边框透明底，消除像只读输入框一样的灰框挤压感
+        p.access_status_label.setStyleSheet(
+            'color: #475569; background-color: #f1f5f9; border: 1px solid #e2e8f0; '
+            'border-radius: 8px; padding: 0px 10px; font-weight: bold;'
+        )
+        p.access_status_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
         # 直接监听子容器自身的 Resize：确保拿到布局分配后的真实高度再排子控件，杜绝时序差越界
         p.groupBox_2.installEventFilter(self)
         p.res_frame.installEventFilter(self)
@@ -681,47 +688,41 @@ class RecPagePerfEnhancer(QObject):
     def relayout_inner(self):
         p = self.page
         # 确定性高度分配：总高恒等于可用高（page_h - margins 16 - spacing 16），
-        # 不依赖 Qt stretch/sizeHint 自动计算，彻底杜绝 minimumHeight 弹回造成的重叠。
+        # 适度收敛顶部采集区与性能面板高度，把更多纵向空间留给「识别结果 / 车牌矫正」卡片。
         page_h = max(380, p.height())
         avail = page_h - 32
-        perf_h = 134 if avail >= 540 else max(110, int(avail * 0.22))
+        perf_h = 122 if avail >= 560 else max(102, int(avail * 0.19))
         self.perf_group.setFixedHeight(perf_h)
         rest = avail - perf_h
-        if rest >= 420:
-            gb_h = min(360, int(rest * 0.56))
-            rf_h = rest - gb_h
-        else:
-            gb_h = max(200, int(rest * 0.58))
-            rf_h = max(140, rest - gb_h)
-            if gb_h + rf_h > rest:
-                gb_h = rest - rf_h
-        gb_final = max(180, gb_h)
-        rf_final = max(120, rf_h)
-        p.groupBox_2.setFixedHeight(gb_final)
-        p.res_frame.setFixedHeight(rf_final)
-        self._layout_top_box(p.groupBox_2.width(), gb_final)
-        self._layout_mid_boxes(p.res_frame.width(), rf_final)
+        gb_h = min(284, max(194, int(rest * 0.43)))
+        rf_h = rest - gb_h
+        if rf_h < 228:
+            deficit = 228 - rf_h
+            gb_h = max(182, gb_h - deficit)
+            rf_h = max(150, rest - gb_h)
+        p.groupBox_2.setFixedHeight(gb_h)
+        p.res_frame.setFixedHeight(rf_h)
+        self._layout_top_box(p.groupBox_2.width(), gb_h)
+        self._layout_mid_boxes(p.res_frame.width(), rf_h)
 
     def _layout_top_box(self, gw, gh):
         p = self.page
         left_w = min(322, max(240, gw // 3))
-        top = 32
-        entry_h = 26
-        entry_y = max(top + 166, gh - entry_h - 8)
-        entry_y = min(entry_y, gh - entry_h - 5)
-        avail_bottom = entry_y - 6
-        gap_v = 5 if gh >= 290 else 3
-        bh = max(50, min(86, (avail_bottom - top - 2 * gap_v) // 3))
+        top = 25
+        entry_h = 24
+        entry_y = gh - entry_h - 6
+        gap_v = 4 if gh >= 250 else 2
+        bh = max(30, (entry_y - 4 - top - 2 * gap_v) // 3)
         for i, box in enumerate((p.groupBox_5, p.groupBox_3, p.groupBox_4)):
             y = top + i * (bh + gap_v)
             box.setGeometry(14, y, left_w, bh)
-        row_h = min(28, bh - 22)
+        row_h = min(26, max(20, bh - 18))
         for wrap in (p.layoutWidget_7, p.layoutWidget_6, p.layoutWidget_8):
-            wrap.setGeometry(8, max(19, bh - row_h - 4), left_w - 16, row_h)
+            wrap.setGeometry(8, max(16, bh - row_h - 2), left_w - 16, row_h)
         p.layoutWidget1.setGeometry(16, entry_y, left_w, entry_h)
         sw = max(120, gw - left_w - 44)
-        sh = max(100, gh - 32 - 14)
-        p.show_label.setGeometry(left_w + 30, 32, sw, sh)
+        sh = max(100, gh - top - 10)
+        p.show_label.setGeometry(left_w + 30, top, sw, sh)
 
     def _layout_mid_boxes(self, rf_w, rf_h):
         p = self.page
@@ -745,37 +746,132 @@ class RecPagePerfEnhancer(QObject):
         p.comparison_label.setGeometry(0, 22, inner_w, cmp_h)
         self.btn_zoom.setGeometry(10, card_h - 42, inner_w, 30)
 
-        # 右组内部（4 行状态 + 1 行三色/时长/费用 + 3 按钮 + 底部状态栏，垂直方向按 card_h 自适应）
-        rw = inner_w
-        for i, lbl in enumerate((p.vehicle_type_label, p.access_status_label, p.entry_time_display, p.remaining_days_label)):
-            lbl.setGeometry(10, 22 + i * 19, rw, 18)
-            lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        w1 = max(50, int(rw * 0.32))
-        w2 = max(50, int(rw * 0.34))
-        w3 = max(50, rw - w1 - w2 - 8)
-        y_mid = 22 + 4 * 19 + 2
-        p.vehicle_color_label.setGeometry(10, y_mid, w1, 18)
-        p.parking_duration_label.setGeometry(14 + w1, y_mid, w2, 18)
-        p.parking_fee_label.setGeometry(18 + w1 + w2, y_mid, w3, 18)
-
-        bw = min(108, max(40, (rw - 16) // 3))
-        gap = max(4, (rw - 3 * bw) // 4)
-        btn_y = max(y_mid + 20, card_h - 66)
-        for i, btn in enumerate((p.open_gate_btn, p.close_gate_btn, p.stop_gate_btn)):
-            btn.setMinimumWidth(0)
-            btn.setMaximumWidth(16777215)
-            btn.setFixedHeight(26)
-            btn.setFixedWidth(bw)
-            btn.setGeometry(10 + gap + i * (bw + gap), btn_y, bw, 26)
-        gate_y = min(card_h - 28, btn_y + 29)
-        p.gate_status_label.setGeometry(10, gate_y, rw, 20)
-        p.gate_status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        p.gate_status_label.setStyleSheet('color: #475569; font-size: 11px; background: transparent; border: none;')
+        # 右组内部：清爽信息层级 + 宽松状态横幅 + 三列指标 + 道闸控制分区
+        self._layout_result_box(half, card_h)
 
         # 统一识别页标签字体为微软雅黑（替代原华文楷体在部分机器上的挤压问题）
         for rb in (p.entry_radioButton, p.out_radioButton):
             rb.setFont(self._small_font())
             rb.setStyleSheet('font-family: "Microsoft YaHei UI"; font-size: 12px; color: #334155; background: transparent;')
+
+    def _layout_result_box(self, half, card_h):
+        """识别结果卡片内部确定性排版：
+        - 只读字段为透明无边框文本行，去掉输入框式灰框与拥挤感；
+        - access_status_label 为独立圆角状态横幅，留足高度且垂直 padding 为 0，绝不裁字；
+        - 车牌颜色/停车时长/收费三列按 0.28:0.38:0.34 分宽，长文本也不会互相挤压；
+        - 道闸三个按钮独立成行等宽铺满，下方单独一行显示闸门状态，按钮绝不压住文字。
+        """
+        p = self.page
+        pad = 12
+        rw = max(160, half - 2 * pad)
+
+        def _pf(px, bold=False):
+            f = QFont('Microsoft YaHei UI')
+            f.setPixelSize(px)
+            f.setBold(bold)
+            return f
+
+        # 普通只读信息行：透明无边框，避免被输入框式灰框包围
+        plain_qss = 'color: #334155; background: transparent; border: none; padding: 0px; font-weight: normal;'
+        for lbl in (p.vehicle_type_label, p.entry_time_display, p.remaining_days_label, p.vehicle_color_label, p.parking_duration_label):
+            lbl.setFont(_pf(13))
+            lbl.setStyleSheet(plain_qss)
+            lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            lbl.setWordWrap(False)
+        p.parking_fee_label.setFont(_pf(13, True))
+        p.parking_fee_label.setStyleSheet('color: #dc2626; background: transparent; border: none; padding: 0px; font-weight: bold;')
+        p.parking_fee_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        p.parking_fee_label.setWordWrap(False)
+
+        p.access_status_label.setFont(_pf(13, True))
+        p.access_status_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        p.access_status_label.setWordWrap(False)
+        # 若外部动态样式仍带大垂直 padding，仅替换 padding 保留原有前景/背景/边框颜色，防止文字上下被裁
+        for lbl in (p.access_status_label, p.gate_status_label):
+            ss = lbl.styleSheet() or ''
+            ns = (ss.replace('padding: 5px;', 'padding: 0px 10px;')
+                    .replace('padding: 2px;', 'padding: 0px 8px;'))
+            if ns != ss:
+                lbl.setStyleSheet(ns)
+
+        # 三列宽度：0.28 颜色 / 0.38 停车时长 / 0.34 收费
+        avail3 = rw - 16
+        w1 = max(50, int(avail3 * 0.28))
+        w2 = max(50, int(avail3 * 0.38))
+        w3 = max(50, avail3 - w1 - w2)
+
+        # 垂直尺寸自适应：先满足最小安全高度，再把多余高度分配给行高与间距
+        r_min, s_min, m_min, b_min, g_min = 21, 27, 24, 31, 21
+        gaps_min = [2, 3, 1, 4, 5, 4]  # 6 个行间间隙
+        base_sum = r_min * 3 + s_min + m_min + b_min + g_min + sum(gaps_min)
+        top0 = 25
+        avail_inner = max(base_sum, card_h - 6 - top0)
+        extra = max(0, avail_inner - base_sum)
+
+        r_h = r_min + min(4, extra // 12)
+        s_h = s_min + min(9, max(0, extra - 20) // 6)
+        m_h = m_min + min(4, extra // 16)
+        b_h = b_min + min(5, max(0, extra - 30) // 8)
+        g_h = g_min + min(3, max(0, extra - 40) // 12)
+        used_fixed = r_h * 3 + s_h + m_h + b_h + g_h + sum(gaps_min)
+        bonus = min(10, max(0, avail_inner - used_fixed) // 6)
+        gaps = [g + bonus for g in gaps_min]
+
+        y = top0
+        p.vehicle_type_label.setGeometry(pad, y, rw, r_h)
+        y += r_h + gaps[0]
+
+        p.access_status_label.setGeometry(pad, y, rw, s_h)
+        y += s_h + gaps[1]
+
+        p.entry_time_display.setGeometry(pad, y, rw, r_h)
+        y += r_h + gaps[2]
+
+        p.remaining_days_label.setGeometry(pad, y, rw, r_h)
+        y += r_h + gaps[3]
+
+        y_mid = y
+        p.vehicle_color_label.setGeometry(pad, y_mid, w1, m_h)
+        p.parking_duration_label.setGeometry(pad + w1 + 8, y_mid, w2, m_h)
+        p.parking_fee_label.setGeometry(pad + w1 + 8 + w2 + 8, y_mid, w3, m_h)
+        y = y_mid + m_h + gaps[4]
+
+        btn_gap = 10
+        bw = max(44, (rw - 2 * btn_gap) // 3)
+        btn_qss = {
+            'primary': (
+                'QPushButton { font-family: "Microsoft YaHei UI"; background-color: #2563eb; color: #ffffff; '
+                'border: 1px solid #2563eb; border-radius: 6px; padding: 0px 6px; min-height: 0px; font-size: 13px; font-weight: 600; }'
+                'QPushButton:hover { background-color: #1d4ed8; }'
+            ),
+            'secondary': (
+                'QPushButton { font-family: "Microsoft YaHei UI"; background-color: #ffffff; color: #334155; '
+                'border: 1px solid #cbd5e1; border-radius: 6px; padding: 0px 6px; min-height: 0px; font-size: 13px; font-weight: 600; }'
+                'QPushButton:hover { background-color: #f8fafc; border-color: #2563eb; }'
+            ),
+            'warning': (
+                'QPushButton { font-family: "Microsoft YaHei UI"; background-color: #fffbeb; color: #b45309; '
+                'border: 1px solid #fde68a; border-radius: 6px; padding: 0px 6px; min-height: 0px; font-size: 13px; font-weight: 600; }'
+                'QPushButton:hover { background-color: #fef3c7; }'
+            ),
+        }
+        for i, (btn, kind) in enumerate(((p.open_gate_btn, 'primary'), (p.close_gate_btn, 'secondary'), (p.stop_gate_btn, 'warning'))):
+            btn.setStyleSheet(btn_qss[kind])
+            btn.setMinimumWidth(0)
+            btn.setMaximumWidth(16777215)
+            btn.setFixedHeight(b_h)
+            btn.setGeometry(pad + i * (bw + btn_gap), y, bw, b_h)
+        y += b_h + gaps[5]
+
+        p.gate_status_label.setGeometry(pad, y, rw, g_h)
+        p.gate_status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ss_cur = p.gate_status_label.styleSheet() or ''
+        if ('#d1fae5' not in ss_cur) and ('#fee2e2' not in ss_cur):
+            p.gate_status_label.setStyleSheet(
+                'color: #475569; background-color: #f8fafc; border: 1px solid #e2e8f0; '
+                'border-radius: 8px; padding: 0px 10px; font-size: 12px; font-weight: 600;'
+            )
+        p.gate_status_label.setFont(_pf(12, True))
 
     @staticmethod
     def _small_font():

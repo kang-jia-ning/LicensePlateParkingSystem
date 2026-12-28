@@ -367,6 +367,16 @@ class VehicleEditDialog(QDialog):
         }
 
 
+class _EntryModelPanel(QFrame):
+    """录入页模型选择面板：确保内部布局在任意 resize 后严格占满 contentsRect（规避 Qt 内嵌布局未刷新问题）"""
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        lay = self.layout()
+        if lay is not None:
+            lay.setGeometry(self.contentsRect())
+            lay.activate()
+
+
 class MainWindow(QMainWindow,Ui_MainWindow):
     def __init__(self, parent=None):
         super(QMainWindow, self).__init__(parent)
@@ -426,25 +436,11 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             
             # 根据状态设置不同的样式
             if is_open:
-                # 开启状态 - 绿色
-                style = """
-                    color: white; 
-                    background-color: #4CAF50; 
-                    border: 2px solid #45a049; 
-                    border-radius: 8px; 
-                    padding: 2px; 
-                    font-weight: bold;
-                """
+                # 开启状态 - 柔和绿徽章
+                style = "color: #047857; background-color: #d1fae5; border: 1px solid #6ee7b7; border-radius: 8px; padding: 0px 8px; font-weight: bold; font-size: 12px;"
             else:
-                # 关闭状态 - 红色
-                style = """
-                    color: white; 
-                    background-color: #F44336; 
-                    border: 2px solid #da190b; 
-                    border-radius: 8px; 
-                    padding: 2px; 
-                    font-weight: bold;
-                """
+                # 关闭状态 - 柔和红徽章
+                style = "color: #b91c1c; background-color: #fee2e2; border: 1px solid #fca5a5; border-radius: 8px; padding: 0px 8px; font-weight: bold; font-size: 12px;"
             
             self.recognition_page.gate_status_label.setStyleSheet(style)
             
@@ -1228,66 +1224,276 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             g_lay.addWidget(page.tableWidget, 1)
 
         ie = self.info_entry_page
-        ie_l = QVBoxLayout(ie)
+        self._build_entry_page_ui(ie)
+        if hasattr(ie, 'fixedSpaceEdit'):
+            ie.fixedSpaceEdit.setPlaceholderText('选填，如 B1-A-001')
+
+        # 回车快捷搜索 + 鼠标点击照片预览大图（双击照片列）
+        self.data_manage_page.lineEdit.returnPressed.connect(self.data_search)
+        self.rec_record_page.lineEdit.returnPressed.connect(self.record_search)
+
+    ENTRY_MODEL_OPTIONS = (
+        ('YOLO+LPRNet', 'YOLO+LPRNet', '水平框检测 + LPRNet 字符识别：经典方案、推理速度快，适合车牌角度较正的场景。'),
+        ('HyperLPR (基础版)', 'HyperLPR', 'HyperLPR 端到端轻量识别：无需单独训练、CPU 上响应快，可作为轻量基线方案使用。'),
+        ('Chinese LPR Transformer', 'Chinese LPR Transformer', 'Chinese LPR Transformer：基于自注意力序列建模的中文车牌识别方案，首次切换需加载模型。'),
+        ('YOLO-OBB 旋转框 + LPRNet（推荐）', 'YOLO-OBB+LPRNet', 'YOLO-OBB 旋转四边框 + 四点透视矫正 + LPRNet：抗倾斜畸变能力最强，18.1 万张数据集微调，默认推荐。'),
+    )
+
+    def _build_entry_page_ui(self, ie):
+        """构建信息录入页双栏卡片布局：
+        左卡片顶部放「识别模型」下拉框（与识别页双向同步）+ 大图预览 + 图片/摄像头两种采集方式；
+        右卡片放车牌矫正预览与 8 行车辆信息表单，所有图像框忽略 pixmap 尺寸提示，防止图片撑乱布局。
+        """
+        from PyQt6.QtWidgets import QSizePolicy
+        ie._entry_model_key_map = [k for (_, k, _) in self.ENTRY_MODEL_OPTIONS]
+        arrow_png = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'UIProgram', 'icons', 'combo_arrow_down.png')).replace('\\', '/')
+
+        ie.setStyleSheet('QWidget#InfoEntryForm { background-color: #f1f5f9; }')
+        ie.frame.setStyleSheet('background: transparent; border: none;')
+        ie.frame_2.setStyleSheet('background: transparent; border: none;')
+        ie.frame_2.setMinimumWidth(0)
+
+        ie_l = ie.layout() or QVBoxLayout(ie)
         ie_l.setContentsMargins(0, 0, 0, 0)
-        ie_l.addWidget(ie.frame)
-        f_l = QVBoxLayout(ie.frame)
+        if ie_l.indexOf(ie.frame) < 0:
+            ie_l.addWidget(ie.frame)
+        f_l = ie.frame.layout() or QVBoxLayout(ie.frame)
         f_l.setContentsMargins(0, 0, 0, 0)
-        f_l.addWidget(ie.frame_2)
-        f2_l = QHBoxLayout(ie.frame_2)
+        if f_l.indexOf(ie.frame_2) < 0:
+            f_l.addWidget(ie.frame_2)
+
+        f2_l = ie.frame_2.layout() or QHBoxLayout(ie.frame_2)
         f2_l.setContentsMargins(10, 10, 10, 10)
         f2_l.setSpacing(12)
 
+        group_style = (
+            'QGroupBox { background-color: #ffffff; border: 1px solid #dbe4ef; border-radius: 10px; '
+            'margin-top: 12px; font-family: "Microsoft YaHei UI"; font-size: 15px; font-weight: bold; color: #1e293b; }'
+            'QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 12px; top: 0px; '
+            'background-color: #ffffff; padding: 0 4px; }'
+        )
+        sub_style = (
+            'QGroupBox { background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; '
+            'margin-top: 8px; font-family: "Microsoft YaHei UI"; font-size: 12px; font-weight: 600; color: #475569; }'
+            'QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 10px; top: 0px; '
+            'background-color: #f8fafc; padding: 0 4px; }'
+        )
+
+        # ===== 左卡片：车辆图片采集与模型选择 =====
         ie.groupBox_2.setFont(px_font(15, True))
-        left_g_l = QVBoxLayout(ie.groupBox_2)
-        left_g_l.setContentsMargins(12, 32, 12, 12)
-        left_g_l.setSpacing(10)
-        ie.show_label.setMinimumHeight(200)
-        ie.show_label.setScaledContents(True)
+        ie.groupBox_2.setStyleSheet(group_style)
+        ie.groupBox_2.setMinimumWidth(370)
+        left_g_l = ie.groupBox_2.layout() or QVBoxLayout(ie.groupBox_2)
+        left_g_l.setContentsMargins(12, 26, 12, 12)
+        left_g_l.setSpacing(8)
+
+        model_panel = getattr(ie, 'model_panel', None)
+        if model_panel is None:
+            model_panel = _EntryModelPanel(ie.groupBox_2)
+            model_panel.setObjectName('entryModelPanel')
+            ie.model_panel = model_panel
+        model_panel.setStyleSheet(
+            'QFrame#entryModelPanel { background-color: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; }'
+            'QLabel { background: transparent; border: none; }'
+        )
+        from PyQt6.QtWidgets import QGridLayout
+        mp_lay = model_panel.layout()
+        if mp_lay is None:
+            mp_lay = QGridLayout(model_panel)
+        mp_lay.setContentsMargins(12, 8, 12, 8)
+        mp_lay.setHorizontalSpacing(8)
+        mp_lay.setVerticalSpacing(4)
+        mp_lay.setColumnStretch(0, 0)
+        mp_lay.setColumnStretch(1, 1)
+
+        combo = getattr(ie, 'algorithm_combobox', None)
+        if combo is None:
+            combo = QComboBox(model_panel)
+            combo.setObjectName('entryAlgorithmComboBox')
+            ie.algorithm_combobox = combo
+        combo.clear()
+        for text, _, _ in self.ENTRY_MODEL_OPTIONS:
+            combo.addItem(text)
+        combo.setFont(px_font(13, True))
+        combo.setMinimumHeight(32)
+        combo.setMaximumHeight(34)
+        combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        combo.setStyleSheet(
+            'QComboBox#entryAlgorithmComboBox { background-color: #ffffff; color: #1e293b; '
+            'border: 1.5px solid #60a5fa; border-radius: 6px; padding: 0px 28px 0px 10px; min-height: 0px; }'
+            'QComboBox#entryAlgorithmComboBox:hover { border-color: #2563eb; background-color: #f8fbff; }'
+            'QComboBox#entryAlgorithmComboBox:focus { border-color: #2563eb; }'
+            'QComboBox#entryAlgorithmComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right; '
+            'width: 26px; border: none; background: transparent; }'
+            'QComboBox#entryAlgorithmComboBox::down-arrow { image: url(' + arrow_png + '); width: 14px; height: 14px; }'
+            'QComboBox#entryAlgorithmComboBox QAbstractItemView { background-color: #ffffff; color: #1e293b; '
+            'border: 1px solid #bfdbfe; padding: 4px; outline: none; '
+            'selection-background-color: #2563eb; selection-color: #ffffff; }'
+            'QComboBox#entryAlgorithmComboBox QAbstractItemView::item { min-height: 30px; padding: 2px 8px; }'
+        )
+        combo.setToolTip('点击选择录入页使用的车牌识别模型（与识别页自动同步；已选图片会自动用新模型重识别）')
+
+        row_lbl = getattr(ie, 'entry_model_title_label', None)
+        if row_lbl is None:
+            row_lbl = QLabel('识别模型：', model_panel)
+            ie.entry_model_title_label = row_lbl
+        row_lbl.setFont(px_font(13, True))
+        row_lbl.setStyleSheet('color: #1e40af; background: transparent; border: none;')
+        row_lbl.setFixedWidth(76)
+
+        hint_lbl = getattr(ie, 'model_hint_label', None)
+        if hint_lbl is None:
+            hint_lbl = QLabel('', model_panel)
+            hint_lbl.setObjectName('entryModelHintLabel')
+            ie.model_hint_label = hint_lbl
+        hint_lbl.setWordWrap(True)
+        hint_lbl.setFont(px_font(12))
+        hint_lbl.setStyleSheet('color: #334155; background: transparent; border: none;')
+
+        # 单层 QGridLayout 直接管理三个子控件，杜绝嵌套子布局几何不同步
+        mp_lay.removeWidget(row_lbl)
+        mp_lay.removeWidget(combo)
+        mp_lay.removeWidget(hint_lbl)
+        mp_lay.addWidget(row_lbl, 0, 0)
+        mp_lay.addWidget(combo, 0, 1)
+        mp_lay.addWidget(hint_lbl, 1, 0, 1, 2)
+        model_panel.setMinimumHeight(96)
+        model_panel.setMaximumHeight(112)
+        mp_lay.activate()
+
+        # 初始索引跟随识别页当前选择，信号在设完初始值后再连接，避免误触发
+        init_idx = self.recognition_page.algorithm_combobox.currentIndex()
+        combo.blockSignals(True)
+        combo.setCurrentIndex(init_idx)
+        combo.blockSignals(False)
+
+        # 大图预览框：忽略 pixmap 宽度提示，绝不被大图撑大撑乱布局
+        ie.show_label.setMinimumHeight(180)
+        ie.show_label.setMinimumWidth(0)
+        ie.show_label.setMaximumWidth(16777215)
+        ie.show_label.setScaledContents(False)
+        ie.show_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ie.show_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        ie.show_label.setStyleSheet(
+            'QLabel { border: 2px dashed #93c5fd; border-radius: 10px; background-color: #f8fbff; '
+            'color: #64748b; font-size: 14px; font-weight: normal; padding: 6px; }'
+        )
+        ie.show_label.setText('📷 等待车辆图片输入\n可点击「选择图片」、拖拽图片到此处，或开启摄像头')
+
+        # 方式一：图片采集
+        ie.groupBox_3.setFont(px_font(12, True))
+        ie.groupBox_3.setStyleSheet(sub_style)
+        ie.groupBox_3.setMinimumHeight(76)
+        ie.groupBox_3.setMaximumHeight(82)
+        ie.groupBox_3.setTitle('方式一：上传图片自动识别')
+        gb3_l = ie.groupBox_3.layout() or QHBoxLayout(ie.groupBox_3)
+        gb3_l.setContentsMargins(10, 20, 10, 8)
+        if gb3_l.indexOf(ie.layoutWidget2) < 0:
+            gb3_l.addWidget(ie.layoutWidget2)
+        ie.layoutWidget2.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        ie.horizontalLayout.setSpacing(8)
+        ie.horizontalLayout.setContentsMargins(0, 0, 0, 0)
+        ie.label_2.setText('本地图片')
+        ie.label_2.setFont(px_font(12))
+        ie.label_2.setMinimumWidth(50)
+        ie.label_2.setMaximumWidth(58)
+        ie.label_2.setStyleSheet('background: transparent; border: none;')
+        ie.PicBtn.setText('选择图片')
+        ie.PiclineEdit.setFont(px_font(12))
+        ie.PiclineEdit.setReadOnly(True)
+        ie.PiclineEdit.setPlaceholderText('未选择图片（也可直接拖入图片到上方预览框）')
+        ie.PiclineEdit.setMinimumHeight(30)
+        ie.PiclineEdit.setMaximumHeight(34)
+        ie.PiclineEdit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+        # 方式二：摄像头采集（去掉原布局中把按钮拉得过散的固定 spacer，改为紧凑靠左排列）
+        ie.groupBox_4.setFont(px_font(12, True))
+        ie.groupBox_4.setStyleSheet(sub_style)
+        ie.groupBox_4.setMinimumHeight(76)
+        ie.groupBox_4.setMaximumHeight(82)
+        ie.groupBox_4.setTitle('方式二：摄像头拍照识别')
+        gb4_l = ie.groupBox_4.layout() or QHBoxLayout(ie.groupBox_4)
+        gb4_l.setContentsMargins(10, 20, 10, 8)
+        if gb4_l.indexOf(ie.layoutWidget3) < 0:
+            gb4_l.addWidget(ie.layoutWidget3)
+        ie.layoutWidget3.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+        h2 = ie.horizontalLayout_2
+        for b in (ie.cameraOpenBtn, ie.photoBtn, ie.cameraCloseBtn):
+            h2.removeWidget(b)
+        while h2.count() > 0:
+            it = h2.takeAt(0)
+            del it
+        h2.setSpacing(10)
+        h2.setContentsMargins(0, 0, 0, 0)
+        for b in (ie.cameraOpenBtn, ie.photoBtn, ie.cameraCloseBtn):
+            b.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            h2.addWidget(b, 0)
+        h2.addStretch(1)
+        ie.cameraOpenBtn.setText('开启摄像头')
+        ie.photoBtn.setText('拍照识别')
+        ie.cameraCloseBtn.setText('关闭')
+
+        # 按 stretch 顺序重新组织左卡片子项（兼容重复初始化）
+        for w in (model_panel, ie.show_label, ie.groupBox_3, ie.groupBox_4):
+            if left_g_l.indexOf(w) >= 0:
+                left_g_l.removeWidget(w)
+        left_g_l.addWidget(model_panel, 0)
         left_g_l.addWidget(ie.show_label, 1)
+        left_g_l.addWidget(ie.groupBox_3, 0)
+        left_g_l.addWidget(ie.groupBox_4, 0)
 
-        ie.groupBox_3.setFont(px_font(14, True))
-        gb3_l = QHBoxLayout(ie.groupBox_3)
-        gb3_l.setContentsMargins(12, 32, 12, 12)
-        gb3_l.addWidget(ie.layoutWidget2)
-        ie.groupBox_3.setMinimumHeight(96)
-        ie.label_2.setFont(px_font(13))
-        ie.PiclineEdit.setFont(px_font(13))
-        left_g_l.addWidget(ie.groupBox_3)
+        # ===== 右卡片：车辆信息表单与矫正预览 =====
+        ie.groupBox.setFont(px_font(15, True))
+        ie.groupBox.setStyleSheet(group_style)
+        ie.groupBox.setTitle('信息录入')
+        ie.groupBox.setMinimumWidth(330)
+        right_g_l = ie.groupBox.layout() or QVBoxLayout(ie.groupBox)
+        right_g_l.setContentsMargins(12, 26, 12, 12)
+        right_g_l.setSpacing(6)
+        for w in (ie.label_5, ie.img_crop_label, ie.layoutWidget, ie.saveBtn):
+            if right_g_l.indexOf(w) >= 0:
+                right_g_l.removeWidget(w)
+        # 移除旧保存按钮包装布局（含左右 stretch），统一用新按钮行
+        old_btn_layout = getattr(ie, '_entry_btn_row_layout', None)
+        if old_btn_layout is None:
+            old_btn_layout = QHBoxLayout()
+            ie._entry_btn_row_layout = old_btn_layout
 
-        ie.groupBox_4.setFont(px_font(14, True))
-        gb4_l = QHBoxLayout(ie.groupBox_4)
-        gb4_l.setContentsMargins(12, 32, 12, 12)
-        gb4_l.addWidget(ie.layoutWidget3)
-        ie.groupBox_4.setMinimumHeight(96)
-        for _b in (ie.cameraOpenBtn, ie.photoBtn, ie.cameraCloseBtn):
-            _b.setFont(px_font(13, True))
-            _b.setMinimumWidth(84)
-        left_g_l.addWidget(ie.groupBox_4)
-
-        f2_l.addWidget(ie.groupBox_2, 5)
-
-        right_g_l = QVBoxLayout(ie.groupBox)
-        right_g_l.setContentsMargins(12, 26, 12, 14)
-        right_g_l.setSpacing(8)
+        ie.label_5.setText('车牌识别图（矫正预览）')
         ie.label_5.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         ie.label_5.setFont(px_font(12, True))
-        right_g_l.addWidget(ie.label_5)
-        ie.img_crop_label.setMinimumHeight(120)
-        ie.img_crop_label.setMaximumHeight(190)
-        ie.img_crop_label.setScaledContents(True)
-        right_g_l.addWidget(ie.img_crop_label)
+        ie.label_5.setStyleSheet('color: #475569; background: transparent; border: none;')
+        ie.label_5.setMinimumHeight(22)
+        ie.label_5.setMaximumHeight(22)
+        ie.label_5.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        ie.img_crop_label.setMinimumHeight(96)
+        ie.img_crop_label.setMaximumHeight(136)
+        ie.img_crop_label.setMinimumWidth(0)
+        ie.img_crop_label.setScaledContents(False)
+        ie.img_crop_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ie.img_crop_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        ie.img_crop_label.setText('🚗 识别后在此显示矫正后的车牌图')
 
         form_lay = ie.verticalLayout
-        form_lay.setContentsMargins(0, 4, 0, 4)
+        form_lay.setContentsMargins(0, 2, 0, 2)
         form_lay.setSpacing(8)
-        label_font = _QFont('华文楷体', 12)
-        input_font = _QFont('Microsoft YaHei UI', 10)
-        from PyQt6.QtWidgets import QSizePolicy as _QSizePolicy
-        label_font = _QFont('Microsoft YaHei UI')
-        label_font.setPixelSize(15)
-        input_font_px = _QFont('Microsoft YaHei UI')
-        input_font_px.setPixelSize(14)
+        label_font = px_font(14)
+        input_font_px = px_font(13)
+        input_qss = (
+            'QLineEdit { background-color: #ffffff; color: #1e293b; border: 1px solid #cbd5e1; '
+            'border-radius: 6px; padding: 0px 8px; min-height: 0px; }'
+            'QLineEdit:hover { border-color: #93c5fd; }'
+            'QLineEdit:focus { border-color: #2563eb; }'
+        )
+        date_qss = (
+            'QDateEdit { background-color: #ffffff; color: #1e293b; border: 1px solid #cbd5e1; '
+            'border-radius: 6px; padding: 0px 8px; min-height: 0px; }'
+            'QDateEdit:hover { border-color: #93c5fd; }'
+            'QDateEdit:focus { border-color: #2563eb; }'
+            'QDateEdit::drop-down { subcontrol-origin: padding; subcontrol-position: center right; width: 24px; border: none; background: transparent; }'
+            'QDateEdit::down-arrow { image: url(' + arrow_png + '); width: 14px; height: 14px; }'
+        )
         for row_idx in range(form_lay.count()):
             item = form_lay.itemAt(row_idx)
             hbox = item.layout() if item is not None else None
@@ -1297,37 +1503,179 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             wgt = hbox.itemAt(1).widget()
             if lbl is not None:
                 lbl.setFont(label_font)
-                lbl.setFixedWidth(166)
+                lbl.setFixedWidth(120)
                 lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-                lbl.setSizePolicy(_QSizePolicy.Policy.Fixed, _QSizePolicy.Policy.Fixed)
+                lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+                lbl.setStyleSheet('background: transparent; border: none; color: #1e293b;')
             if wgt is not None:
                 wgt.setFont(input_font_px)
-                wgt.setMinimumWidth(120)
-                wgt.setMinimumHeight(30)
-                wgt.setSizePolicy(_QSizePolicy.Policy.Expanding, _QSizePolicy.Policy.Fixed)
+                wgt.setMinimumWidth(100)
+                wgt.setMinimumHeight(31)
+                wgt.setMaximumHeight(34)
+                wgt.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+                from PyQt6.QtWidgets import QDateEdit as _QDE, QComboBox as _QCB
+                if isinstance(wgt, _QDE):
+                    wgt.setStyleSheet(date_qss)
+                elif not isinstance(wgt, _QCB):
+                    wgt.setStyleSheet(input_qss)
             hbox.setSpacing(8)
             hbox.setStretch(0, 0)
             hbox.setStretch(1, 1)
-        ie.layoutWidget.setMinimumHeight(290)
+        ie.plateColorComboBox.setStyleSheet(
+            'QComboBox { background-color: #ffffff; color: #1e293b; border: 1px solid #cbd5e1; '
+            'border-radius: 6px; padding: 0px 26px 0px 10px; min-height: 0px; }'
+            'QComboBox:hover { border-color: #93c5fd; }'
+            'QComboBox:focus { border-color: #2563eb; }'
+            'QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right; width: 24px; border: none; background: transparent; }'
+            'QComboBox::down-arrow { image: url(' + arrow_png + '); width: 14px; height: 14px; }'
+            'QComboBox QAbstractItemView { background-color: #ffffff; color: #1e293b; border: 1px solid #e2e8f0; '
+            'selection-background-color: #2563eb; selection-color: #ffffff; outline: none; }'
+        )
+        ie.layoutWidget.setMinimumHeight(0)
+        ie.layoutWidget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+        while old_btn_layout.count() > 0:
+            it = old_btn_layout.takeAt(0)
+            del it
+        ie.saveBtn.setText('保存')
+        ie.saveBtn.setMinimumHeight(40)
+        ie.saveBtn.setMaximumHeight(42)
+        ie.saveBtn.setMinimumWidth(150)
+        ie.saveBtn.setMaximumWidth(210)
+        old_btn_layout.addStretch(1)
+        old_btn_layout.addWidget(ie.saveBtn, 0)
+        old_btn_layout.addStretch(1)
+
+        right_g_l.addWidget(ie.label_5, 0)
+        right_g_l.addSpacing(6)
+        right_g_l.addWidget(ie.img_crop_label, 0)
+        right_g_l.addSpacing(12)
         right_g_l.addWidget(ie.layoutWidget, 1)
+        right_g_l.addLayout(old_btn_layout, 0)
 
-        ie.saveBtn.setMinimumSize(140, 40)
-        ie.saveBtn.setMaximumSize(200, 48)
-        btn_row = QHBoxLayout()
-        btn_row.addStretch(1)
-        btn_row.addWidget(ie.saveBtn)
-        btn_row.addStretch(1)
-        right_g_l.addLayout(btn_row)
-
+        # 左右分栏重新组织（保证左采集右表单比例稳定）
+        for w in (ie.groupBox_2, ie.groupBox):
+            if f2_l.indexOf(w) >= 0:
+                f2_l.removeWidget(w)
+        f2_l.addWidget(ie.groupBox_2, 5)
         f2_l.addWidget(ie.groupBox, 4)
-        ie.groupBox.setFont(px_font(15, True))
-        ie.groupBox.setMinimumWidth(360)
-        if hasattr(ie, 'fixedSpaceEdit'):
-            ie.fixedSpaceEdit.setPlaceholderText('选填，如 B1-A-001')
 
-        # 回车快捷搜索 + 鼠标点击照片预览大图（双击照片列）
-        self.data_manage_page.lineEdit.returnPressed.connect(self.data_search)
-        self.rec_record_page.lineEdit.returnPressed.connect(self.record_search)
+        # 模型切换双向同步信号
+        combo.currentIndexChanged.connect(self._on_entry_algorithm_combo_changed)
+        self.recognition_page.algorithm_combobox.currentIndexChanged.connect(self._on_rec_algorithm_combo_sync_entry)
+        self._update_entry_model_hint(combo.currentIndex())
+
+        # 监听两个预览框尺寸变化以自动等比重绘缓存图像
+        self._entry_preview_cvimg = getattr(self, '_entry_preview_cvimg', None)
+        self._entry_crop_cvimg = getattr(self, '_entry_crop_cvimg', None)
+        ie.show_label.installEventFilter(self)
+        ie.img_crop_label.installEventFilter(self)
+        # 立即激活各层布局，保证即使窗口尚未 show 也能获得正确的控件几何尺寸
+        for lay in (right_g_l, left_g_l, f2_l, f_l, ie_l):
+            if lay is not None:
+                lay.invalidate()
+                lay.activate()
+        mp_lay.setGeometry(model_panel.contentsRect())
+        mp_lay.activate()
+
+    def _entry_model_label_by_key(self, algo_key):
+        for text, key, _ in self.ENTRY_MODEL_OPTIONS:
+            if key == algo_key:
+                return text
+        return str(algo_key or '')
+
+    def _update_entry_model_hint(self, index):
+        ie = getattr(self, 'info_entry_page', None)
+        if ie is None or not hasattr(ie, 'model_hint_label'):
+            return
+        idx = int(index)
+        if 0 <= idx < len(self.ENTRY_MODEL_OPTIONS):
+            ie.model_hint_label.setText(self.ENTRY_MODEL_OPTIONS[idx][2])
+
+    def _on_rec_algorithm_combo_sync_entry(self, index):
+        """识别页下拉框或性能面板模型按钮切换时，同步录入页模型下拉框显示（不重入识别）"""
+        ie = getattr(self, 'info_entry_page', None)
+        if ie is None or not hasattr(ie, 'algorithm_combobox'):
+            return
+        c = ie.algorithm_combobox
+        if c.currentIndex() != index:
+            c.blockSignals(True)
+            c.setCurrentIndex(index)
+            c.blockSignals(False)
+        self._update_entry_model_hint(index)
+
+    def _on_entry_algorithm_combo_changed(self, index):
+        """录入页用户主动切换识别模型：与识别页同步，并在已有待识别图片时立即用新模型重识别"""
+        ie = getattr(self, 'info_entry_page', None)
+        if ie is None or not hasattr(ie, 'algorithm_combobox'):
+            return
+        rec_combo = self.recognition_page.algorithm_combobox
+        if rec_combo.currentIndex() != index:
+            rec_combo.setCurrentIndex(index)
+        self._update_entry_model_hint(index)
+        self.boxes = None
+        self.last_quad = None
+        path = getattr(self, '_entry_img_file_path', '') or ''
+        if self.qls.currentIndex() == 1 and path and os.path.exists(path):
+            self.entry_load_image_path(path, is_reinfer=True)
+
+    @staticmethod
+    def _entry_plate_input_qss(invalid=False):
+        if invalid:
+            return ('background-color: #fef2f2; color: #b91c1c; border: 1.5px solid #ef4444; '
+                    'border-radius: 6px; padding: 0px 8px; min-height: 0px;')
+        return ('background-color: #ffffff; color: #1e293b; border: 1px solid #cbd5e1; '
+                'border-radius: 6px; padding: 0px 8px; min-height: 0px;')
+
+    @staticmethod
+    def _set_label_pixmap_fit(label, pixmap):
+        """按 label 实际尺寸等比缩放显示图片（保持宽高比、不拉伸变形、不撑大布局）"""
+        if pixmap is None or pixmap.isNull():
+            return
+        label.setScaledContents(False)
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        tw = max(40, label.width() - 8)
+        th = max(40, label.height() - 8)
+        scaled = pixmap.scaled(tw, th, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        label.setText('')
+        label.setPixmap(scaled)
+
+    def _render_entry_preview(self):
+        ie = self.info_entry_page
+        img = getattr(self, '_entry_preview_cvimg', None)
+        if img is not None:
+            self._set_label_pixmap_fit(ie.show_label, tools.cvimg_to_qpiximg(img))
+
+    def _render_entry_crop(self):
+        ie = self.info_entry_page
+        img = getattr(self, '_entry_crop_cvimg', None)
+        if img is not None:
+            self._set_label_pixmap_fit(ie.img_crop_label, tools.cvimg_to_qpiximg(img))
+
+    def _reset_entry_image_views(self):
+        self._entry_preview_cvimg = None
+        self._entry_crop_cvimg = None
+        page = self.info_entry_page
+        page.img_crop_label.clear()
+        page.img_crop_label.setText('🚗 识别后在此显示矫正后的车牌图')
+        page.show_label.setPixmap(QPixmap())
+        page.show_label.setText('📷 等待车辆图片输入\n可点击「选择图片」、拖拽图片到此处，或开启摄像头')
+
+    def eventFilter(self, obj, event):
+        try:
+            from PyQt6.QtCore import QEvent
+            if event.type() == QEvent.Type.Resize:
+                ie = getattr(self, 'info_entry_page', None)
+                if ie is not None:
+                    if obj is ie.show_label:
+                        if getattr(self, '_entry_preview_cvimg', None) is not None:
+                            self._render_entry_preview()
+                    elif obj is ie.img_crop_label:
+                        if getattr(self, '_entry_crop_cvimg', None) is not None:
+                            self._render_entry_crop()
+        except Exception:
+            pass
+        return super().eventFilter(obj, event)
 
     def _on_settings_saved(self, old_settings, new_settings):
         self.access_control_enabled = new_settings['access_control_enabled']
@@ -1694,20 +2042,35 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         if file_path:
             self.entry_load_image_path(file_path)
 
-    def entry_load_image_path(self, file_path):
-        if self.is_camera_open is True:
+    def entry_load_image_path(self, file_path, is_reinfer=False):
+        if not is_reinfer and self.is_camera_open is True:
             self.video_stop()
         self.org_path = file_path
-        self.cv_img = tools.img_cvread(self.org_path)
-        if self.cv_img is None:
+        img = tools.img_cvread(file_path)
+        if img is None:
             show_toast(self, '无法读取该图片，请换一张试试！', level='warning', title='图片读取失败')
             return False
-        self.org_photo_img = self.cv_img.copy()
+        self.cv_img = img
+        self.org_photo_img = img.copy()
         self._entry_img_file_path = file_path
+        # 选图后立即显示原图预览，无需等待后台推理完成
+        self._entry_preview_cvimg = img.copy()
+        self._entry_crop_cvimg = None
         self.info_entry_page.PiclineEdit.setText(file_path)
+        self.info_entry_page.PiclineEdit.setCursorPosition(0)
         self.info_entry_page.img_crop_label.clear()
-        self.infer_manager.submit(self.cv_img, self.get_selected_algorithm(), source='entry', is_entry=True, file_path=file_path)
-        self.statusBar().showMessage(f'正在识别图片：{os.path.basename(file_path)}', 5000)
+        self.info_entry_page.img_crop_label.setText('识别中，矫正图即将显示…')
+        self._render_entry_preview()
+
+        algo = self.get_selected_algorithm()
+        ok = self.infer_manager.submit(img, algo, source='entry', is_entry=True, file_path=file_path, force=True)
+        if not ok:
+            self.info_entry_page.img_crop_label.setText('推理正忙，请稍后重试')
+            show_toast(self, '识别服务正忙，请稍候再试一次。', level='warning', title='请稍候')
+            return False
+        self.statusBar().showMessage(f'正在使用 [{self._entry_model_label_by_key(algo)}] 识别图片：{os.path.basename(file_path)}', 6000)
+        if is_reinfer:
+            show_toast(self, f'已切换至「{self._entry_model_label_by_key(algo)}」，正在重新识别当前图片…', level='info', title='切换识别模型')
         return True
 
     def set_plate_color_combobox(self, detected_color):
@@ -1802,44 +2165,28 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             self.infer_manager.submit(frame, self.get_selected_algorithm(), source='entry_camera', is_entry=True)
 
     def photo_img(self):
+        """录入页拍照识别：取当前帧按当前所选模型提交后台完整识别，异步自动回填车牌号/颜色/矫正图。
+        不再复用上一帧缓存 boxes，也不会把整张未识别原图误塞进车牌小图框。
+        """
         if not self.is_camera_open:
-            QMessageBox.about(self, '提示', '请先打开摄像头！')
+            show_toast(self, '请先点击「开启摄像头」，待画面出现后再点击拍照识别。', level='warning', title='摄像头未开启')
             return
         if self.cv_img is None:
-            QMessageBox.about(self, '提示', '摄像头尚未采集到画面，请稍候再拍照！')
+            show_toast(self, '摄像头尚未采集到画面，请稍候再拍照！', level='warning', title='无摄像头画面')
             return
-        # 保存拍照时刻的照片
-        self.org_photo_img = self.cv_img.copy()
+        frame = self.cv_img.copy()
+        self.org_photo_img = frame.copy()
+        self._entry_preview_cvimg = frame.copy()
+        self._entry_crop_cvimg = None
+        self._entry_img_file_path = ''
+        self.info_entry_page.PiclineEdit.clear()
+        self.info_entry_page.img_crop_label.clear()
+        self.info_entry_page.img_crop_label.setText('正在拍照识别…')
+        self._render_entry_preview()
 
-        if self.boxes is None:
-            resize_cvimg = cv2.resize(self.cv_img, (self.crop_img_width, self.crop_img_height))
-            pix_img = tools.cvimg_to_qpiximg(resize_cvimg)
-            self.info_entry_page.img_crop_label.setPixmap(pix_img)
-            self.info_entry_page.img_crop_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            QMessageBox.about(self, '提示', '未检测到车牌，请重新拍照或手动录入车牌号！')
-            return
-
-
-        # 显示矫正后的车牌图像
-        if hasattr(self, 'corrected_plate') and self.corrected_plate is not None:
-            resize_crop_area = cv2.resize(self.corrected_plate, (self.crop_img_width, self.crop_img_height))
-            crop_pix_img = tools.cvimg_to_qpiximg(resize_crop_area)
-            self.info_entry_page.img_crop_label.setPixmap(crop_pix_img)
-        else:
-            # 如果矫正失败，使用原始裁剪方法
-            x1, y1, x2, y2 = self.boxes[0], self.boxes[1], self.boxes[2] + 12, self.boxes[3] + 12
-            crop_face = self.cv_img[y1:y2, x1:x2]
-            resize_crop_area = cv2.resize(crop_face, (self.crop_img_width, self.crop_img_height))
-            crop_pix_img = tools.cvimg_to_qpiximg(resize_crop_area)
-            self.info_entry_page.img_crop_label.setPixmap(crop_pix_img)
-
-        # 设置车牌号（识别失败时不写入字符串 None）
-        self.info_entry_page.lineEdit_2.setText(self.res or '')
-        # 设置车牌颜色
-        if hasattr(self, 'plate_color') and self.plate_color and self.plate_color != '未知':
-            self.set_plate_color_combobox(self.plate_color)
-        QMessageBox.about(self, '提示', '车牌采集成功:{}, 已自动填入，请检查是否正确！'.format(self.res))
-
+        algo = self.get_selected_algorithm()
+        self.infer_manager.submit(frame, algo, source='entry', is_entry=True, file_path='', force=True)
+        self.statusBar().showMessage(f'正在使用 [{self._entry_model_label_by_key(algo)}] 识别拍照画面…', 5000)
 
     def video_stop(self):
         """
@@ -1881,14 +2228,14 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         fixed_space_no = page.fixedSpaceEdit.text().strip().upper() if hasattr(page, 'fixedSpaceEdit') else ''
 
         if not lisence:
-            page.lineEdit_2.setStyleSheet('border: 2px solid #e74c3c;')
+            page.lineEdit_2.setStyleSheet(self._entry_plate_input_qss(invalid=True))
             QMessageBox.warning(self, '录入失败', '车牌号不能为空，请填写或先识别车牌！')
             return
         if not validate_plate(lisence):
-            page.lineEdit_2.setStyleSheet('border: 2px solid #e74c3c;')
+            page.lineEdit_2.setStyleSheet(self._entry_plate_input_qss(invalid=True))
             QMessageBox.warning(self, '车牌格式不正确', f'车牌「{lisence}」不合法：{plate_reason(lisence)}\n请核对后重新输入。')
             return
-        page.lineEdit_2.setStyleSheet('')
+        page.lineEdit_2.setStyleSheet(self._entry_plate_input_qss(invalid=False))
 
         date1 = datetime.datetime.strptime(start_date, '%Y-%m-%d').date()
         date2 = datetime.datetime.strptime(end_date, '%Y-%m-%d').date()
@@ -2332,11 +2679,11 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             if access_granted:
                 status_text = f"{plate_number}: 通行"
                 self.recognition_page.access_status_label.setText(f"访问状态: {status_text}")
-                self.recognition_page.access_status_label.setStyleSheet("color: green; background-color: #e8f5e8; border: 1px solid green; border-radius: 5px; padding: 5px;")
+                self.recognition_page.access_status_label.setStyleSheet("color: #166534; background-color: #dcfce7; border: 1px solid #86efac; border-radius: 8px; padding: 0px 10px; font-weight: bold;")
             else:
                 status_text = f"{plate_number}: 禁行"
                 self.recognition_page.access_status_label.setText(f"访问状态: {status_text}")
-                self.recognition_page.access_status_label.setStyleSheet("color: red; background-color: #ffe8e8; border: 1px solid red; border-radius: 5px; padding: 5px;")
+                self.recognition_page.access_status_label.setStyleSheet("color: #b91c1c; background-color: #fee2e2; border: 1px solid #fca5a5; border-radius: 8px; padding: 0px 10px; font-weight: bold;")
 
             # 进入模式时隐藏停车时长和收费信息
             if hasattr(self.recognition_page, 'parking_duration_label'):
@@ -2348,11 +2695,11 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             if access_granted:
                 status_text = f"{plate_number}: 通行"
                 self.recognition_page.access_status_label.setText(f"访问状态: {status_text}")
-                self.recognition_page.access_status_label.setStyleSheet("color: blue; background-color: #e8f0ff; border: 1px solid blue; border-radius: 5px; padding: 5px;")
+                self.recognition_page.access_status_label.setStyleSheet("color: #1d4ed8; background-color: #dbeafe; border: 1px solid #93c5fd; border-radius: 8px; padding: 0px 10px; font-weight: bold;")
             else:
                 status_text = f"{plate_number}: 禁行"
                 self.recognition_page.access_status_label.setText(f"访问状态: {status_text}")
-                self.recognition_page.access_status_label.setStyleSheet("color: red; background-color: #ffe8e8; border: 1px solid red; border-radius: 5px; padding: 5px;")
+                self.recognition_page.access_status_label.setStyleSheet("color: #b91c1c; background-color: #fee2e2; border: 1px solid #fca5a5; border-radius: 8px; padding: 0px 10px; font-weight: bold;")
 
             # 外出模式时显示停车时长和收费信息
             if hasattr(self.recognition_page, 'parking_duration_label'):
@@ -2366,12 +2713,12 @@ class MainWindow(QMainWindow,Ui_MainWindow):
                     self.recognition_page.parking_fee_label.setText(f"收费: {parking_fee}")
                     # 根据费用设置颜色
                     if parking_fee == "0 元":
-                        self.recognition_page.parking_fee_label.setStyleSheet("color: green; font-weight: bold;")
+                        self.recognition_page.parking_fee_label.setStyleSheet("color: #16a34a; background: transparent; border: none; padding: 0px; font-weight: bold;")
                     else:
-                        self.recognition_page.parking_fee_label.setStyleSheet("color: #d32f2f; font-weight: bold;")
+                        self.recognition_page.parking_fee_label.setStyleSheet("color: #dc2626; background: transparent; border: none; padding: 0px; font-weight: bold;")
                 else:
                     self.recognition_page.parking_fee_label.setText("收费: --")
-                    self.recognition_page.parking_fee_label.setStyleSheet("color: #666; font-weight: bold;")
+                    self.recognition_page.parking_fee_label.setStyleSheet("color: #475569; background: transparent; border: none; padding: 0px; font-weight: bold;")
 
         # 更新进入时间
         if access_granted and self.is_entry:
@@ -2498,7 +2845,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             self.recognition_page.vehicle_type_label.setText("车辆类型: --")
         if hasattr(self.recognition_page, 'access_status_label'):
             self.recognition_page.access_status_label.setText("访问状态: --")
-            self.recognition_page.access_status_label.setStyleSheet("")  # 清除样式
+            self.recognition_page.access_status_label.setStyleSheet("color: #475569; background-color: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 8px; padding: 0px 10px; font-weight: bold;")
         if hasattr(self.recognition_page, 'entry_time_display'):
             self.recognition_page.entry_time_display.setText("进入时间: --")
         if hasattr(self.recognition_page, 'remaining_days_label'):
@@ -2523,7 +2870,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         """重置录入表单（保存成功后或手动清空时调用，保证文本、照片缓存与显示区同步清空）"""
         page = self.info_entry_page
         page.lineEdit_2.setText('')
-        page.lineEdit_2.setStyleSheet('')
+        page.lineEdit_2.setStyleSheet(self._entry_plate_input_qss(invalid=False))
         page.PiclineEdit.clear()
         if hasattr(page, 'ownerNameEdit'):
             page.ownerNameEdit.clear()
@@ -2538,10 +2885,7 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             page.enddateEdit.setDate(today.addYears(1))
         except Exception:
             pass
-        page.img_crop_label.clear()
-        page.img_crop_label.setText('🚗 车牌图片区域')
-        page.show_label.setPixmap(QPixmap())
-        page.show_label.setText('📷 等待图像输入...')
+        self._reset_entry_image_views()
         self.org_photo_img = None
         self.org_path = ''
         self._entry_img_file_path = ''
@@ -2602,6 +2946,10 @@ class MainWindow(QMainWindow,Ui_MainWindow):
         color = payload.get('color', '未知') or '未知'
         drawn_image = payload.get('drawn_image')
         if drawn_image is None:
+            drawn_image = payload.get('image')
+        if drawn_image is None and source in ('entry', 'entry_camera'):
+            drawn_image = self.cv_img
+        if drawn_image is None:
             return
 
         current_index = self.qls.currentIndex()
@@ -2627,18 +2975,31 @@ class MainWindow(QMainWindow,Ui_MainWindow):
             target_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
             if source == 'entry':
-                self.org_photo_img = payload.get('image')
+                if drawn_image is not None:
+                    self._entry_preview_cvimg = drawn_image.copy()
+                    self._render_entry_preview()
+                if payload.get('image') is not None:
+                    self.org_photo_img = payload.get('image')
                 if plate:
                     self.info_entry_page.lineEdit_2.setText(plate)
-                if boxes:
+                    self.info_entry_page.lineEdit_2.setStyleSheet(self._entry_plate_input_qss(invalid=False))
+                if self.corrected_plate is not None or boxes:
                     self._show_entry_crop(boxes, self.corrected_plate, self.org_photo_img)
-                    self.set_plate_color_combobox(color)
-                if self._entry_img_file_path:
-                    self.info_entry_page.PiclineEdit.setText(self._entry_img_file_path)
-                if plate:
-                    show_toast(self, f'识别到车牌：{plate}，已自动填入，请核对后保存。', level='success', title='识别完成')
                 else:
-                    show_toast(self, '未检测到车牌，请重新选择清晰图片或手动录入车牌号。', level='warning', title='未识别到车牌')
+                    self._entry_crop_cvimg = None
+                    self.info_entry_page.img_crop_label.clear()
+                    self.info_entry_page.img_crop_label.setText('未识别到清晰车牌图')
+                if color and color != '未知' and (boxes or plate):
+                    self.set_plate_color_combobox(color)
+                saved_fp = payload.get('file_path') or self._entry_img_file_path
+                if saved_fp:
+                    self.info_entry_page.PiclineEdit.setText(saved_fp)
+                    self.info_entry_page.PiclineEdit.setCursorPosition(0)
+                algo_used = payload.get('algorithm') or self.get_selected_algorithm()
+                if plate:
+                    show_toast(self, f'[{self._entry_model_label_by_key(algo_used)}] 识别到车牌：{plate}，已自动填入，请核对后保存。', level='success', title='识别完成')
+                else:
+                    show_toast(self, '当前模型未识别到清晰车牌，可在左侧切换「识别模型」自动重试，或手动输入车牌号。', level='warning', title='未识别到车牌')
                 return
 
             # source == 'image' 识别页单图结果
@@ -2688,15 +3049,19 @@ class MainWindow(QMainWindow,Ui_MainWindow):
     def _show_entry_crop(self, boxes, corrected_plate, src_img):
         if corrected_plate is not None:
             crop_src = corrected_plate
-        else:
-            x1, y1, x2, y2 = int(boxes[0]), int(boxes[1]), int(boxes[2]) + 12, int(boxes[3]) + 12
+        elif boxes is not None and src_img is not None:
+            x1, y1 = int(boxes[0]), int(boxes[1])
+            x2, y2 = int(boxes[2]) + 12, int(boxes[3]) + 12
             h, w = src_img.shape[:2]
             x1, y1 = max(0, x1), max(0, y1)
             x2, y2 = min(w, x2), min(h, y2)
             crop_src = src_img[y1:y2, x1:x2] if (y2 > y1 and x2 > x1) else src_img
-        resize_crop_area = cv2.resize(crop_src, (self.crop_img_width, self.crop_img_height))
-        crop_pix_img = tools.cvimg_to_qpiximg(resize_crop_area)
-        self.info_entry_page.img_crop_label.setPixmap(crop_pix_img)
+        else:
+            return
+        if crop_src is None or getattr(crop_src, 'size', 0) == 0:
+            return
+        self._entry_crop_cvimg = crop_src.copy()
+        self._render_entry_crop()
 
     def closeEvent(self, event):
         """关闭窗口时释放摄像头、后台推理线程、语音线程与 UDP 监听"""

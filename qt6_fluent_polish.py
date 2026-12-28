@@ -126,15 +126,28 @@ def apply_qt6_fluent_polish(win):
     # 3. 车辆信息录入页
     ie = win.info_entry_page
     style_btn(getattr(ie, 'saveBtn', None), 'primary', FluentIcon.SAVE, '保存')
-    style_btn(getattr(ie, 'cameraOpenBtn', None), 'secondary', FluentIcon.CAMERA, '开启')
-    style_btn(getattr(ie, 'photoBtn', None), 'primary', FluentIcon.CAMERA, '拍照')
+    style_btn(getattr(ie, 'cameraOpenBtn', None), 'secondary', FluentIcon.CAMERA, '开启摄像头')
+    style_btn(getattr(ie, 'photoBtn', None), 'primary', FluentIcon.CAMERA, '拍照识别')
     style_btn(getattr(ie, 'cameraCloseBtn', None), 'secondary', FluentIcon.CANCEL, '关闭')
     pic_btn = getattr(ie, 'PicBtn', None)
     if pic_btn is not None:
-        style_btn(pic_btn, 'secondary', FluentIcon.FOLDER_ADD, '', icon_px=18)
-        pic_btn.setMinimumWidth(42)
-        pic_btn.setMaximumWidth(46)
+        style_btn(pic_btn, 'primary', FluentIcon.FOLDER_ADD, '选择图片', icon_px=16)
         pic_btn.setToolTip('选择本地车辆图片（支持直接将图片拖入上方预览区）')
+    for _b in (pic_btn, getattr(ie, 'cameraOpenBtn', None), getattr(ie, 'photoBtn', None),
+               getattr(ie, 'cameraCloseBtn', None)):
+        if _b is not None:
+            _b.setStyleSheet(_b.styleSheet().replace('padding: 5px 14px;', 'padding: 0 10px;').replace('padding: 5px 12px;', 'padding: 0 10px;'))
+            _b.setMinimumHeight(32)
+            _b.setMaximumHeight(36)
+    if pic_btn is not None:
+        pic_btn.setMinimumWidth(112)
+        pic_btn.setMaximumWidth(136)
+    for _b, _mnw, _mxw in ((getattr(ie, 'cameraOpenBtn', None), 116, 136),
+                           (getattr(ie, 'photoBtn', None), 108, 126),
+                           (getattr(ie, 'cameraCloseBtn', None), 76, 92)):
+        if _b is not None:
+            _b.setMinimumWidth(_mnw)
+            _b.setMaximumWidth(_mxw)
 
     # 4. 车牌识别页
     rp = win.recognition_page
