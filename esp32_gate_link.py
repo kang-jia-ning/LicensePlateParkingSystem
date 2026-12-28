@@ -64,6 +64,17 @@ def _detect_port():
     return ports[0][0]
 
 
+def _plate_safe(text, max_chars=10):
+    """车牌保留中文省份汉字与 ASCII，只剔除引号/反斜杠/控制字符，按字符数截断（UTF-8 传输）。"""
+    out = []
+    for ch in str(text or ""):
+        if ch in ('"', '\\') or ord(ch) < 32:
+            out.append("?")
+        else:
+            out.append(ch)
+    return "".join(out)[:max_chars]
+
+
 def _ascii_safe(text, max_len=16):
     """只保留可打印 ASCII（并去掉引号/反斜杠防 JSON 解析歧义），超长按长度截断。"""
     s = "".join(ch if 32 <= ord(ch) < 127 and ch not in ('"', '\\') else "?" for ch in str(text or ""))
@@ -71,17 +82,17 @@ def _ascii_safe(text, max_len=16):
 
 
 def _reason_code(message):
-    """把中文拒绝原因映射成 OLED 能显示、且不超过 12 字符的英文短码。"""
+    """把中文拒绝原因压缩成 4 字以内的中文短码（OLED 16x16 字库已内置这些汉字）。"""
     m = str(message or "")
-    if "未录入" in m or "未登记" in m:
-        return "UNREGISTERED"
+    if "未录入" in m or "未登记" in m or "陌生" in m or "外来" in m:
+        return "未登记"
     if "过期" in m or "到期" in m:
-        return "EXPIRED"
+        return "已过期"
     if "已满" in m or "满位" in m:
-        return "PARKING FULL"
-    if "未找到" in m or "进入记录" in m:
-        return "NO ENTRY REC"
-    return "NO ACCESS"
+        return "车位已满"
+    if "未找到" in m or "进入记录" in m or "入场记录" in m:
+        return "无记录"
+    return "禁止通行"
 
 
 class Esp32GateLink:
@@ -183,14 +194,14 @@ class Esp32GateLink:
             should_close = bool(getattr(decision, "should_close_gate", False))
             obj = {
                 "cmd": "DECIDE",
-                "plate": _ascii_safe(getattr(decision, "plate_number", ""), 10),
+                "plate": _plate_safe(getattr(decision, "plate_number", ""), 10),
                 "granted": 1 if granted else 0,
                 "open": 1 if should_open else 0,
                 "close": 1 if should_close else 0,
                 "exit": 1 if getattr(decision, "is_exit", False) else 0,
                 "space": _ascii_safe(getattr(decision, "space_no", "") or "", 12),
                 "fee": "" if fee is None else _ascii_safe(f"{fee:g}", 10),
-                "msg": "ALLOWED" if granted else _reason_code(getattr(decision, "message", "")),
+                "msg": "允许通行" if granted else _reason_code(getattr(decision, "message", "")),
             }
             return self.send_json(obj)
         except Exception as e:
@@ -198,10 +209,10 @@ class Esp32GateLink:
             return False
 
     def open_gate(self, plate=""):
-        return self.send_json({"cmd": "OPEN", "plate": _ascii_safe(plate, 10)})
+        return self.send_json({"cmd": "OPEN", "plate": _plate_safe(plate, 10)})
 
     def close_gate(self, plate=""):
-        return self.send_json({"cmd": "CLOSE", "plate": _ascii_safe(plate, 10)})
+        return self.send_json({"cmd": "CLOSE", "plate": _plate_safe(plate, 10)})
 
     def stop_gate(self):
         return self.send_json({"cmd": "STOP"})

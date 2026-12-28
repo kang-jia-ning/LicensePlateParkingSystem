@@ -49,26 +49,30 @@ def main():
         print("[提示] 未收到 PONG：若板子刚插上是旧固件，请先烧录 esp32_gate.ino；OLED 若仍刷新则可继续观察。")
 
     steps = [
-        ("1. 入场放行（分配车位 B1-A-001，道闸应抬起到 90°）", {
-            "cmd": "DECIDE", "plate": "?A12345", "granted": 1, "open": 1, "close": 0,
-            "exit": 0, "space": "B1-A-001", "fee": "", "msg": "ALLOWED"
+        ("1. 入场放行（湘A12345 车位 B1-A-001，道闸抬起到 90°）", {
+            "cmd": "DECIDE", "plate": "湘A12345", "granted": 1, "open": 1, "close": 0,
+            "exit": 0, "space": "B1-A-001", "fee": "", "msg": "允许通行"
         }),
-        ("2. 拒绝入场（显示 UNREGISTERED，若门已开则保持不落杆以防砸车）", {
-            "cmd": "DECIDE", "plate": "?B88888", "granted": 0, "open": 0, "close": 0,
-            "exit": 0, "space": "", "fee": "", "msg": "UNREGISTERED"
+        ("2. 未登记拒绝（显示 未登记，门保持不落杆以防砸车）", {
+            "cmd": "DECIDE", "plate": "粤B88888", "granted": 0, "open": 0, "close": 0,
+            "exit": 0, "space": "", "fee": "", "msg": "未登记"
         }),
-        ("3. 拒绝并落杆（显示 PARKING FULL，道闸落下到 0°）", {
-            "cmd": "DECIDE", "plate": "?B88888", "granted": 0, "open": 0, "close": 1,
-            "exit": 0, "space": "", "fee": "", "msg": "PARKING FULL"
+        ("3. 车位已满拒绝并落杆（道闸落下到 0°）", {
+            "cmd": "DECIDE", "plate": "京C66666", "granted": 0, "open": 0, "close": 1,
+            "exit": 0, "space": "", "fee": "", "msg": "车位已满"
         }),
-        ("4. 出场计费（显示 EXIT / ALLOWED / FEE 5 YUAN，道闸抬起）", {
-            "cmd": "DECIDE", "plate": "?A12345", "granted": 1, "open": 1, "close": 0,
-            "exit": 1, "space": "", "fee": "5", "msg": "ALLOWED"
+        ("4. 出场计费（显示 费用 12.5元，道闸抬起）", {
+            "cmd": "DECIDE", "plate": "沪AD12345", "granted": 1, "open": 1, "close": 0,
+            "exit": 1, "space": "", "fee": "12.5", "msg": "允许通行"
         }),
-        ("5. 手动抬杆（保持 15 秒内不落杆，否则下次指令覆盖）", {
-            "cmd": "OPEN", "plate": ""
+        ("5. 已过期拒绝（显示 已过期，门保持当前状态）", {
+            "cmd": "DECIDE", "plate": "川B00001", "granted": 0, "open": 0, "close": 0,
+            "exit": 0, "space": "", "fee": "", "msg": "已过期"
         }),
-        ("6. 手动落杆", {
+        ("6. 手动抬杆（保持 15 秒内不落杆，否则下次指令覆盖）", {
+            "cmd": "OPEN", "plate": "湘A99999"
+        }),
+        ("7. 手动落杆", {
             "cmd": "CLOSE", "plate": ""
         }),
     ]

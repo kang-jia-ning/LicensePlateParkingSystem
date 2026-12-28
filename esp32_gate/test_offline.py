@@ -126,6 +126,7 @@ def main():
         raw_bytes = FakeSerial.instances[-1].written[-1]
         line = raw_bytes.decode("utf-8").strip()
         pure_ascii = all(ord(c) < 128 for c in line)
+        utf8_ok = bool(raw_bytes.decode("utf-8"))
         parsed = json.loads(line)
         c_cmd = cpp_get_string(line, "cmd")
         c_granted = cpp_get_int(line, "granted")
@@ -133,7 +134,9 @@ def main():
         c_close = cpp_get_int(line, "close")
         c_plate = cpp_get_string(line, "plate")
         c_msg = cpp_get_string(line, "msg")
-        check(f"{label}: JSON 纯 ASCII", pure_ascii, line)
+        check(f"{label}: JSON UTF-8 无 ASCII 控制字符破坏",
+              utf8_ok and "\n" not in line and c_plate == parsed["plate"] and parsed["plate"][0] == d.plate_number[0],
+              f"ascii={pure_ascii} plate={parsed['plate']} msg={parsed['msg']}")
         check(f"{label}: C++解析器兼容紧凑格式提取字段",
               c_cmd == "DECIDE" and c_granted == parsed["granted"]
               and c_open == parsed["open"] and c_close == parsed["close"]
@@ -144,8 +147,8 @@ def main():
 
     # 2. 手动控制指令与热重配
     link.open_gate("湘A99999")
-    check("手动抬杆 plate 转 ASCII 且可发送",
-          cpp_get_string(FakeSerial.instances[-1].written[-1].decode().strip(), "cmd") == "OPEN")
+    check("手动抬杆 plate 保留省份汉字且可发送",
+          cpp_get_string(FakeSerial.instances[-1].written[-1].decode("utf-8").strip(), "plate") == "湘A99999")
     link.reconfigure(port="COM100", enabled=False)
     before = len(FakeSerial.instances)
     link.open_gate()
