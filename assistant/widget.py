@@ -220,10 +220,10 @@ class AssistantWidget(QObject):
         chips_grid.setHorizontalSpacing(6)
         chips_grid.setVerticalSpacing(6)
         chips = [
-            ('现在还有哪些空位', '剩余空位'),
-            ('B1 层 A 区还有位置吗', 'B1 A区'),
+            ('我在地下一层A区', '我在B1 A区'),
+            ('剩余车位还有多少，帮我找个最近的怎么去', '就近空位+带路'),
             ('怎么去最近的空位', '最近空位路线'),
-            ('今天收了多少钱', '今日营收'),
+            ('B1层A区还有位置吗', 'B1 A区空位'),
         ]
         for i, (q, short) in enumerate(chips):
             b = QPushButton(short)
@@ -365,51 +365,102 @@ class AssistantWidget(QObject):
         lay.setSpacing(6)
 
         canvas = ParkingMapCanvas(card)
-        canvas.setFixedHeight(208)
+        canvas.setFixedHeight(212)
 
         def _summaries_for(floor):
-            return [z for z in self.db.get_zone_summary() if z.get('floor') == floor]
+            zs = []
+            sim_fl = getattr(reply, 'sim_full_floor', '')
+            for z in self.db.get_zone_summary():
+                if z.get('floor') != floor:
+                    continue
+                if sim_fl and sim_fl == floor:
+                    z = dict(z, free_count=0, level='已满')
+                zs.append(z)
+            return zs
 
-        def _show_main():
+        def _btn_style(active):
+            if active:
+                return ('QPushButton { background-color: #2563eb; color: #ffffff; border: 1px solid #2563eb; '
+                        'border-radius: 5px; padding: 4px 8px; font-weight: bold; }')
+            return ('QPushButton { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 5px; '
+                    'padding: 4px 8px; color: #334155; } QPushButton:hover { border-color: #2563eb; color: #2563eb; }')
+
+        is_cross = bool(reply.alt_route_points and reply.alt_map_floor)
+
+        def _show_end():
+            same_zone_only = bool(
+                (not is_cross) and reply.start_zone_code
+                and reply.start_zone_code == reply.map_highlight_zone
+            )
+            if same_zone_only:
+                title_txt = f'就近推荐 · {reply.start_zone_code} 本区车位 {reply.target_space_no}'
+            elif is_cross and reply.target_space_no:
+                title_txt = f'第②步 · {reply.map_floor}层：出坡道后到车位 {reply.target_space_no}'
+            elif reply.target_space_no:
+                title_txt = f'{reply.map_floor} 层导览（蓝线至车位 {reply.target_space_no}）'
+            else:
+                title_txt = f'{reply.map_floor} 层车位分布'
             canvas.set_scene(
                 reply.map_floor, _summaries_for(reply.map_floor),
-                route_points=reply.map_route_points,
+                route_points=[] if same_zone_only else reply.map_route_points,
                 highlight_zone=reply.map_highlight_zone,
-                title=f'{reply.map_floor} 层导览（蓝线为推荐路线）' if reply.map_route_points else f'{reply.map_floor} 层车位分布',
+                title=title_txt,
+                space_label=reply.target_space_no if reply.target_space_no else '',
             )
 
-        _show_main()
-        lay.addWidget(canvas)
-
-        # 跨层路线支持切换查看起点层路径
-        if reply.alt_route_points and reply.alt_map_floor:
-            switch_row = QHBoxLayout()
-            b_main = QPushButton(f'{reply.map_floor} 终点层路线')
-            b_alt = QPushButton(f'{reply.alt_map_floor} 起点层路线')
-            for b in (b_main, b_alt):
-                b.setFont(px_font(10))
-                b.setCursor(Qt.CursorShape.PointingHandCursor)
-                b.setStyleSheet('QPushButton { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 5px; padding: 3px 8px; color: #334155; } QPushButton:hover { border-color: #2563eb; color: #2563eb; }')
-            b_main.clicked.connect(_show_main)
-            b_alt.clicked.connect(lambda: canvas.set_scene(
+        def _show_start():
+            canvas.set_scene(
                 reply.alt_map_floor, _summaries_for(reply.alt_map_floor),
                 route_points=reply.alt_route_points,
-                highlight_zone=reply.map_highlight_zone,
-                title=f'{reply.alt_map_floor} 层路线（至坡道段）',
-            ))
-            switch_row.addWidget(b_main)
-            switch_row.addWidget(b_alt)
-            switch_row.addStretch(1)
-            lay.addLayout(switch_row)
+                highlight_zone=reply.start_zone_code or '',
+                title=reply.start_map_title or f'第①步 · {reply.alt_map_floor} 层：从当前位置到坡道',
+                space_label='',
+            )
 
-        # 页面跳转动作按钮
+        if is_cross:
+            switch_row = QHBoxLayout()
+            switch_row.setSpacing(6)
+            b_first = QPushButton(f'① {reply.alt_map_floor}层：当前位置→坡道')
+            b_second = QPushButton(f'② {reply.map_floor}层：出坡道→车位')
+            b_first.setFont(px_font(10))
+            b_second.setFont(px_font(10))
+            for b in (b_first, b_second):
+                b.setCursor(Qt.CursorShape.PointingHandCursor)
+                b.setMinimumHeight(28)
+
+            def _click_first():
+                b_first.setStyleSheet(_btn_style(True))
+                b_second.setStyleSheet(_btn_style(False))
+                _show_start()
+
+            def _click_second():
+                b_first.setStyleSheet(_btn_style(False))
+                b_second.setStyleSheet(_btn_style(True))
+                _show_end()
+
+            b_first.clicked.connect(_click_first)
+            b_second.clicked.connect(_click_second)
+            b_first.setStyleSheet(_btn_style(True))
+            b_second.setStyleSheet(_btn_style(False))
+            switch_row.addWidget(b_first, 1)
+            switch_row.addWidget(b_second, 1)
+            lay.addWidget(canvas)
+            lay.addLayout(switch_row)
+            _show_start()
+        else:
+            lay.addWidget(canvas)
+            _show_end()
+
         act = reply.action or {}
         act_type = act.get('type')
         if act_type in ('goto_zone', 'focus_space', 'switch_page'):
             if act_type == 'goto_zone':
                 btn_text = f'在车位可视化页查看 {act.get("floor", "")} 层 →'
             elif act_type == 'focus_space':
-                btn_text = f'在车位图中定位车辆（{act.get("space_no", "")}）→'
+                if reply.target_space_no:
+                    btn_text = f'在车位可视化页定位推荐车位 {act.get("space_no", "")} →'
+                else:
+                    btn_text = f'在车位可视化页定位车位 {act.get("space_no", "")} →'
             else:
                 btn_text = f'前往「{act.get("label", "对应页面")}」→'
             go_btn = QPushButton(btn_text)

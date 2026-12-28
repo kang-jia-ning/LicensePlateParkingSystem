@@ -72,6 +72,53 @@ def extract_zone_codes(text, known_codes=None):
     return found
 
 
+def _cn_floor_to_code(token):
+    """把「地下一层」「负二楼」「B1」「二层」等楼层词转为 B1 / B2 / F2 代码"""
+    t = str(token or '').strip().upper()
+    if not t:
+        return ''
+    if re.match(r'^[BF]\d+$', t):
+        return t
+    is_under = ('地下' in t) or ('负' in t)
+    m = re.search(r'([一二两三四五六七八九十\d]+)', t)
+    if not m:
+        return ''
+    tok = m.group(1)
+    n = CN_DIGIT.get(tok, int(tok) if tok.isdigit() else None)
+    if n is None:
+        return ''
+    if is_under or '层' not in t and '楼' not in t:
+        return f'B{n}'
+    # 方案约定：单独说「一层」默认指地下 B1（停车场主要在地下），明确带「地上」才是 F
+    if '地上' in t:
+        return f'F{n}'
+    return f'B{n}'
+
+
+def extract_user_location(text, known_codes=None):
+    """提取用户主动声明的当前所在位置（「我在地下一层A区」「我现在在B1」「我位于负二层B区」等）。
+    返回 (zone_code, floor_code)：若精确到区域则两者都返回；若只说楼层则 zone_code=''。"""
+    s = str(text or '').strip()
+    if not s:
+        return '', ''
+    m = re.search(r'(?:我|咱们|我们)?\s*(?:现在|目前|当前|这会儿)?\s*(?:正)?\s*(?:在|位于|开到|抵达|到了)\s*([^，。！？,?!；;]{1,24})', s)
+    if not m:
+        return '', ''
+    frag = m.group(1)
+    # 截掉位置短语后面的动作词，避免把「A区怎么去B2」后半截进去
+    frag = re.split(r'(?:想|要|准备|怎么|如何|帮我|麻烦|请问)', frag)[0]
+    zc_list = extract_zone_codes(frag, known_codes)
+    if zc_list:
+        return zc_list[0], zc_list[0].split('-')[0]
+    # 没提取到区域字母，尝试楼层（B1 / 地下一层 / 负二楼 / 一层）
+    mf = re.search(r'([BF]\d|(?:地下|地上|负)?[一二两三四五六七八九十\d]+[层楼])', frag, re.I)
+    if mf:
+        fc = _cn_floor_to_code(mf.group(1))
+        if fc:
+            return '', fc
+    return '', ''
+
+
 def extract_plate(text):
     """提取中国大陆普通/新能源车牌号（如 湘A88888、皖AD50401）"""
     s = str(text or '').upper().replace(' ', '')
@@ -125,6 +172,41 @@ def classify_intent(text, known_codes=None):
     s = str(text or '').strip()
     zones = extract_zone_codes(s, known_codes)
     plate = extract_plate(s)
+    loc_zone, loc_floor = extract_user_location(s, known_codes)
+    user_declared_loc = bool(loc_zone or loc_floor)
+
+    # 0. 纯当前位置声明（「我在地下一层A区」「我现在在B2」）：记住位置，不当作去该区的导航
+    if user_declared_loc and not re.search(
+        r'怎么去|怎么走|怎么开|路线|导航|带我去|帮我找|推荐|找一个|找个|最近|空位|车位|位置|还剩|剩余|多少|还有',
+        s,
+    ):
+        return 'set_location', {
+            'start_zone_code': loc_zone,
+            'start_floor': loc_floor or (loc_zone.split('-')[0] if loc_zone else ''),
+            'user_declared_loc': True,
+        }
+
+    # 0b. 就近找剩余车位 + 带路（含「本层没有怎么去最近的」条件句）：先答当前剩余，再推荐最近具体车位并跨层指引
+    has_find_kw = bool(re.search(r'帮我找|找一个|找个|找一下|寻找|推荐.*车位|比较近|就近|最近.*车位|附近.*车位', s))
+    has_nav_kw = bool(re.search(r'怎么去|怎么走|怎么开过去|怎么过去|告诉我怎么|带我去|怎么开去|怎么停车', s))
+    cond_fallback = bool(re.search(r'没有|没了|满了|停满|无车位|没位置', s)) and bool(re.search(r'怎么|去哪|最近|就近|推荐|帮我找|带我去', s))
+    if has_find_kw and has_nav_kw or cond_fallback:
+        start_zone = loc_zone or (zones[0] if zones and cond_fallback else '')
+        start_floor = loc_floor or (start_zone.split('-')[0] if start_zone else '')
+        # 若用户明确指定了非起点的目标区域（如「我在B1-A，怎么去B2-D停车」），尊重显式目标
+        others = [z for z in zones if z != start_zone]
+        explicit_dest = ''
+        if not re.search(r'最近|就近|比较近|附近', s):
+            for z in others:
+                # 确保这个区域出现在「去/到」附近，而不是起点说明的一部分
+                if re.search(r'(?:去|到|往)\s*(?:地下|负|[BF])?[^，。]{0,6}?' + re.escape(z.split('-')[1]) + r'区?', s, re.I) or z in s:
+                    explicit_dest = z
+        return 'park_assist', {
+            'start_zone_code': start_zone,
+            'start_floor': start_floor,
+            'zone_code': explicit_dest,
+            'user_declared_loc': user_declared_loc,
+        }
 
     # 1. 路线导航（优先级最高，避免「去 B1 A 区怎么走」被当成查空位）
     from_to_loc = bool(re.search(r'(?:从|在)\s*(?:B\d|F\d|地下[一二三四五六七八九十]+层|[一二三四五六七八九十]层|主入口|入口)[^，。]{0,12}?到', s))
@@ -145,11 +227,24 @@ def classify_intent(text, known_codes=None):
                         cand = cn[cm.group(1)]
                         if not known_codes or any(c.startswith(cand + '-') for c in known_codes):
                             start_floor = cand
+        if loc_zone:
+            others = [z for z in zones if z != loc_zone]
+            nav_target = others[-1] if others else ''
+            start_zc = loc_zone
+            start_floor = loc_floor or loc_zone.split('-')[0]
+        else:
+            start_zc = zones[0] if len(zones) >= 2 else ''
+            nav_target = zones[-1] if zones else (zones[0] if len(zones) == 1 else '')
+            if start_floor == '' and start_zc:
+                start_floor = start_zc.split('-')[0]
+        if loc_floor and not start_zc:
+            start_floor = loc_floor
         slots = {
-            'zone_code': zones[-1] if zones else '',
-            'start_zone_code': zones[0] if len(zones) >= 2 else '',
+            'zone_code': nav_target,
+            'start_zone_code': start_zc,
             'start_floor': start_floor,
-            'nearest_free': ('最近' in s or '就近' in s or not zones),
+            'nearest_free': ('最近' in s or '就近' in s or not nav_target),
+            'user_declared_loc': user_declared_loc,
         }
         return 'navigate', slots
 

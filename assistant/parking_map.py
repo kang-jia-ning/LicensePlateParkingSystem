@@ -340,13 +340,15 @@ class ParkingMapCanvas(QWidget):
         self.route_points = []      # [(x, y), ...]
         self.highlight_zone = ''    # 高亮的区域 code（如 B1-A）
         self.map_title = ''
+        self.space_label = ''
 
-    def set_scene(self, floor, zone_summaries=None, route_points=None, highlight_zone='', title=''):
+    def set_scene(self, floor, zone_summaries=None, route_points=None, highlight_zone='', title='', space_label=''):
         self.floor = str(floor or 'B1')
         self.zones = [dict(z) for z in (zone_summaries or [])]
         self.route_points = [(float(x), float(y)) for x, y in (route_points or [])]
         self.highlight_zone = str(highlight_zone or '').upper()
         self.map_title = title or f'{self.floor} 层导览图'
+        self.space_label = str(space_label or '')
         self.update()
 
     def _mapper(self, w, h):
@@ -502,3 +504,62 @@ class ParkingMapCanvas(QWidget):
             painter.drawEllipse(end_pos, 9, 9)
             painter.setPen(QColor('#ffffff'))
             painter.drawText(QRectF(end_pos.x() - 9, end_pos.y() - 9, 18, 18), Qt.AlignmentFlag.AlignCenter, '终')
+
+        # 4) 绘制推荐具体车位编号标签：有路线时连虚线指向「终」；无路线（同区）时挂在高亮区上方
+        if self.space_label:
+            lbl = f'车位 {self.space_label}'
+            painter.setFont(QFont('Microsoft YaHei UI', 8, QFont.Weight.Bold))
+            lw = max(82.0, painter.fontMetrics().horizontalAdvance(lbl) + 18.0)
+            lh = 22.0
+
+            if len(self.route_points) >= 2:
+                # 锚点取终点红点 end_pos（若存在），否则取折线末点
+                anchor = end_pos
+                lx = anchor.x() + 14.0
+                ly = anchor.y() - lh - 14.0
+                box = QRectF(lx, ly, lw, lh)
+                for r in zone_rects.values():
+                    if r.adjusted(-4, -4, 4, 4).intersects(box):
+                        ly = r.top() - lh - 10.0
+                        box.moveTop(ly)
+                        break
+                if box.right() > w - 10:
+                    lx = anchor.x() - lw - 14.0
+                    box.moveLeft(max(10.0, lx))
+                if box.left() < 10:
+                    box.moveLeft(10.0)
+                if box.top() < 30:
+                    box.moveTop(min(h - lh - 10, anchor.y() + 16.0))
+                # 细虚线连接标签与终点圆点，明确指向关系
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(QColor('#2563eb'), 1.3, Qt.PenStyle.DashLine))
+                target_line_pt = QPointF(box.center().x(), box.top() if box.top() > anchor.y() else box.bottom())
+                if box.top() < anchor.y():
+                    target_line_pt = QPointF(min(max(anchor.x(), box.left() + 8), box.right() - 8), box.bottom())
+                else:
+                    target_line_pt = QPointF(min(max(anchor.x(), box.left() + 8), box.right() - 8), box.top())
+                painter.drawLine(target_line_pt, QPointF(anchor.x(), anchor.y()))
+                painter.setBrush(QColor('#ffffff'))
+                painter.setPen(QPen(QColor('#2563eb'), 1.5))
+                painter.drawRoundedRect(box, 6, 6)
+                painter.setPen(QColor('#1d4ed8'))
+                painter.drawText(box, Qt.AlignmentFlag.AlignCenter, lbl)
+            else:
+                hl_letter = str(self.highlight_zone or '').split('-')[-1].upper()
+                r = zone_rects.get(hl_letter)
+                if r is not None:
+                    lx = r.center().x() - lw / 2.0
+                    lx = min(max(10.0, lx), w - lw - 10.0)
+                    above = (r.top() - 20.0 - 5.0) >= 30.0
+                    lh_s = 20.0
+                    ly = (r.top() - lh_s - 5.0) if above else (r.bottom() + 6.0)
+                    box = QRectF(lx, ly, lw, lh_s)
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.setPen(QPen(QColor('#2563eb'), 1.3, Qt.PenStyle.DashLine))
+                    painter.drawLine(QPointF(box.center().x(), box.bottom() if above else box.top()),
+                                     QPointF(box.center().x(), r.top() if above else r.bottom()))
+                    painter.setBrush(QColor('#ffffff'))
+                    painter.setPen(QPen(QColor('#2563eb'), 1.5))
+                    painter.drawRoundedRect(box, 6, 6)
+                    painter.setPen(QColor('#1d4ed8'))
+                    painter.drawText(box, Qt.AlignmentFlag.AlignCenter, lbl)

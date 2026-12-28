@@ -1,9 +1,10 @@
+import re
 # -*- coding: utf-8 -*-
 """停车小助手问答大脑：所有空位/营收/费用数字均实时查自数据库，路线由 Dijkstra 实时规划，零幻觉"""
 from dataclasses import dataclass, field
 
 from settings import calculate_parking_fee
-from assistant.parking_map import ParkingMapGraph
+from assistant.parking_map import ParkingMapGraph, floor_cn_desc, _ZONE_POS
 from assistant.intents import classify_intent, extract_plate, PAGE_GUIDES
 
 
@@ -19,6 +20,10 @@ class AssistantReply:
     alt_route_points: list = field(default_factory=list)
     alt_map_floor: str = ''
     action: dict = None
+    start_zone_code: str = ''
+    target_space_no: str = ''
+    start_map_title: str = ''
+    sim_full_floor: str = ''
 
 
 def _brief_for_voice(text, max_len=140):
@@ -42,6 +47,8 @@ class AssistantEngine:
         self._graph = None
         self._zones_signature = None
         self._last_plate = ''
+        self._current_zone = ''     # 多轮对话记忆的车主当前所在区域（如 B1-A）
+        self._current_floor = ''    # 多轮对话记忆的车主当前所在楼层（如 B1）
 
     def _get_zones(self):
         return self.db.list_zones()
@@ -58,20 +65,20 @@ class AssistantEngine:
             return {}
         return getattr(self.settings_mgr, 'settings', self.settings_mgr) if isinstance(self.settings_mgr, dict) or hasattr(self.settings_mgr, 'settings') else {}
 
-    def _nearest_free_zone(self, graph, summaries, start_floor):
-        """从主入口出发按真实路网距离选最近的非满空位区域（优先充足，再考虑紧张但有空位的）"""
+    def _nearest_free_zone(self, graph, summaries, start_floor, start_node=None):
+        """按真实路网距离选最近的非满空位区域（优先距离近；距离相同时优先本层、再优先空位多）"""
         candidates = [z for z in summaries if int(z.get('free_count', 0)) > 0]
         if not candidates:
             return None
-        start_node = f'{start_floor}:ENT'
+        start_node = start_node or f'{start_floor}:ENT'
         scored = []
         for z in candidates:
             target_node = graph.find_node_for_zone(z['code'])
             if not target_node:
                 continue
             _path, dist_m = graph.shortest_path(start_node, target_node)
-            level_rank = 0 if z.get('level') == '充足' else 1
-            scored.append((level_rank, dist_m, -int(z.get('free_count', 0)), z))
+            same_floor_rank = 0 if str(z.get('floor')) == str(start_floor) else 1
+            scored.append((dist_m, same_floor_rank, -int(z.get('free_count', 0)), z))
         if not scored:
             return None
         scored.sort(key=lambda t: (t[0], t[1], t[2]))
@@ -88,6 +95,35 @@ class AssistantEngine:
         graph = self._get_graph(zones_list)
         intent, slots = classify_intent(s, known_codes)
 
+        # 假设情景模拟：「假设地下一层满了/假如B1停满了」——只在本次对话内存视图模拟，绝不写库
+        sim_floor = ''
+        if re.search(r'假设|假如|如果|假定|要是|假装|万一', s) and re.search(r'满|没车位|没有车位|没有空位|没位置|无车位|停满', s):
+            b_m = re.search(r'\bB([1-4])\b', s, re.IGNORECASE)
+            f_m = re.search(r'(?:地下|负)([一二两三四1-4])层?', s)
+            if b_m:
+                sim_floor = 'B' + b_m.group(1)
+            elif f_m:
+                sim_floor = 'B' + {'一': '1', '二': '2', '两': '2', '三': '3', '四': '4', '1': '1', '2': '2', '3': '3', '4': '4'}[f_m.group(1)]
+            elif slots.get('start_floor') and re.search(r'本层|这层|这楼|当前层', s):
+                sim_floor = str(slots['start_floor']).upper()
+        if sim_floor:
+            slots['simulate_full_floor'] = sim_floor
+
+        # 记忆车主当前位置：用户主动说「我在XX」时更新（未说的区域/楼层不残留旧值）
+        if slots.get('user_declared_loc') or intent == 'set_location':
+            sz = str(slots.get('start_zone_code') or '').strip().upper()
+            sf = str(slots.get('start_floor') or '').strip().upper()
+            if sz:
+                self._current_zone = sz
+                self._current_floor = sz.split('-')[0]
+            elif sf:
+                self._current_zone = ''
+                self._current_floor = sf
+
+        if sim_floor and intent in ('free_total', 'zone_free', 'tight_zones', 'fallback'):
+            intent = 'park_assist'
+            slots['start_zone_code'] = str(slots.get('start_zone_code') or self._current_zone or ('B1-A' if sim_floor == 'B1' else ''))
+            slots['start_floor'] = str(slots.get('start_floor') or sim_floor)
         reply = self._dispatch(intent, slots, s, graph, summaries, sum_map)
         reply.intent = intent
         if not reply.voice_text:
@@ -103,6 +139,10 @@ class AssistantEngine:
             return self._answer_tight(slots.get('zone_code', ''), summaries, sum_map)
         if intent == 'navigate':
             return self._answer_navigate(slots, graph, summaries, sum_map)
+        if intent == 'park_assist':
+            return self._answer_park_assist(slots, raw_text, graph, summaries, sum_map)
+        if intent == 'set_location':
+            return self._answer_set_location(slots, summaries, sum_map)
         if intent == 'find_my_car':
             return self._answer_find_car(slots.get('plate', ''), sum_map)
         if intent == 'fee_rule':
@@ -191,6 +231,9 @@ class AssistantEngine:
         target = sum_map.get(zc) if zc else None
         if zc and target is None:
             return AssistantReply(text=f'没有找到目标区域「{zc}」，请确认楼层和区域代号是否正确（例如 B1-A、B2-D）。')
+        if target is not None and int(target.get('free_count', 0)) <= 0:
+            # 显式指定的目标已满：自动告知并改推最近有空位的区域与具体车位
+            return self._answer_park_assist(dict(slots), '', graph, summaries, sum_map)
 
         start_floor = summaries[0]['floor'] if summaries else 'B1'
         if slots.get('start_floor'):
@@ -199,10 +242,10 @@ class AssistantEngine:
             start_floor = sum_map[szc]['floor']
 
         if target is None:
-            # 默认找距离最近的可用空位区域
-            target = self._nearest_free_zone(graph, summaries, start_floor)
-            if target is None:
-                return AssistantReply(text='很抱歉，目前全场车位已饱和（或仅剩故障车位），暂时没有可推荐的空闲车位。')
+            # 未指定具体目标区域（如「怎么去最近的空位」）：走统一的就近找剩余车位+分步带路逻辑
+            merged_slots = dict(slots)
+            merged_slots.setdefault('user_declared_loc', False)
+            return self._answer_park_assist(merged_slots, '', graph, summaries, sum_map)
 
         start_label = ''
         if szc and szc in sum_map and graph.find_node_for_zone(szc):
@@ -234,6 +277,311 @@ class AssistantEngine:
             alt_route_points=alt_pts,
             route=r,
             action={'type': 'goto_zone', 'floor': target['floor'], 'zone_code': target['code']},
+            start_zone_code=szc,
+            voice_text=r.text,
+        )
+
+    @staticmethod
+    def _floor_plain(floor):
+        f = str(floor or '').strip().upper()
+        cn_map = {1: '一', 2: '二', 3: '三', 4: '四', 5: '五', 6: '六'}
+        if f.startswith('B') and f[1:].isdigit():
+            n = int(f[1:])
+            return f'地下{cn_map.get(n, str(n))}层'
+        if f.startswith('F') and f[1:].isdigit():
+            n = int(f[1:])
+            return f'地上{cn_map.get(n, str(n))}层'
+        return f'{f}层'
+
+    @staticmethod
+    def _render_dir_steps(dir_segs):
+        parts = []
+        for i, seg in enumerate(dir_segs):
+            d = seg.get('dir', '')
+            dist = int(seg.get('dist', 0))
+            if dist <= 0:
+                continue
+            if not parts:
+                parts.append(f'向{d}开约 {dist} 米')
+            elif seg.get('turn'):
+                parts.append(f'在路口{seg["turn"]}（向{d}）再开约 {dist} 米')
+            else:
+                parts.append(f'接着向{d}直走约 {dist} 米')
+        if not parts:
+            return ''
+        if len(parts) == 1:
+            return parts[0]
+        if len(parts) == 2:
+            return parts[0] + '，然后' + parts[1]
+        return '，'.join(parts[:-1]) + '，最后' + parts[-1]
+
+    def _pick_space_and_xy(self, graph, target_zone_code):
+        """从数据库实时挑选目标区域一个具体空闲车位（优先序号靠前、离区域入口近的），并估算其在地图上的落点"""
+        free_list = self.db.list_spaces(zone_code=target_zone_code, status='free') or []
+        if not free_list:
+            return '', None
+        free_list.sort(key=lambda s: str(s.get('space_no', '')))
+        space_no = str(free_list[0].get('space_no', '')).strip()
+        import re as _re
+        m = _re.search(r'(\d+)$', space_no)
+        num = int(m.group(1)) if m else 1
+        letter = str(target_zone_code).split('-')[-1].upper()
+        cx, cy = _ZONE_POS.get(letter, graph.nodes.get(graph.find_node_for_zone(target_zone_code), (0, 0)))
+        dx = ((num - 1) % 5 - 2) * 4.0
+        dy = (((num - 1) // 5) % 3 - 1) * 5.0
+        return space_no, (float(cx + dx), float(cy + dy))
+
+    def _space_voice_num(self, space_no):
+        """只取尾号转成自然中文数字（如 001 -> 1号），用于前面已说过区域名的句子，避免重复啰嗦"""
+        import re as _re
+        m2 = _re.search(r'(\d+)$', str(space_no or ''))
+        return f'{int(m2.group(1))}号' if m2 else str(space_no or '')
+
+    def _answer_set_location(self, slots, summaries, sum_map):
+        zc = str(slots.get('start_zone_code') or '').strip().upper()
+        fl = str(slots.get('start_floor') or (zc.split('-')[0] if zc else '')).strip().upper()
+        floor_free = sum(int(z.get('free_count', 0)) for z in summaries if z.get('floor') == fl)
+        if zc and zc in sum_map:
+            z = sum_map[zc]
+            text = (
+                f'好的，已记住您现在在{z["zone_name"]}（{zc}）。'
+                f'这里当前剩余{int(z["free_count"])}个空位，整个{self._floor_plain(fl)}共剩{floor_free}个空位。'
+                f'接下来您直接说「帮我找个最近的空位怎么去」或「带我去 XX 区」，我就从这里给您带路。'
+            )
+            return AssistantReply(
+                text=text,
+                map_floor=fl,
+                map_highlight_zone=zc,
+                start_zone_code=zc,
+            )
+        text = (
+            f'好的，已记住您现在在 {self._floor_plain(fl)}（{fl}）。'
+            f'当前这一层还剩 {floor_free} 个空闲车位。'
+            f'想找最近空位直接说「帮我找个近的空位带我去」即可。'
+        )
+        return AssistantReply(text=text, map_floor=fl, start_zone_code=zc)
+
+    def _answer_park_assist(self, slots, raw_text, graph, summaries, sum_map):
+        # 0) 假设情景（如「假设地下一层满了」）：只在内存视图里把指定楼层空位置 0，绝不写库
+        sim_floor = str(slots.get('simulate_full_floor') or '').strip().upper()
+        if sim_floor:
+            summaries = [dict(z, free_count=0, level='已满') if str(z.get('floor', '')).upper() == sim_floor else z for z in summaries]
+            sum_map = {z['code']: z for z in summaries}
+        # 1) 起点位置：本轮显式声明/指定 > 对话记忆 > 默认本层主入口
+        szc = str(slots.get('start_zone_code') or '').strip().upper()
+        sfl = str(slots.get('start_floor') or '').strip().upper()
+        if not szc and not sfl:
+            szc = self._current_zone
+            sfl = self._current_floor
+        if not slots.get('start_zone_code') and not slots.get('user_declared_loc') and slots.get('start_floor'):
+            szc = ''
+            sfl = str(slots['start_floor']).upper()
+
+        start_node = graph.find_node_for_zone(szc) if szc else None
+        if start_node is None:
+            szc = ''
+            floors_avail = [str(z.get('floor', '')).upper() for z in summaries]
+            start_floor = sfl if sfl in floors_avail else (summaries[0]['floor'] if summaries else 'B1')
+            start_node = f'{start_floor}:ENT'
+        else:
+            start_floor = graph.node_floor.get(start_node, szc.split('-')[0])
+
+        if szc:
+            self._current_zone = szc
+            self._current_floor = start_floor
+        elif slots.get('user_declared_loc') or sfl:
+            self._current_zone = ''
+            self._current_floor = start_floor
+
+        # 2) 实时剩余车位数字
+        ov = self.db.get_overall_space_summary()
+        total_free = sum(int(z.get('free_count', 0)) for z in summaries)
+        floor_free = sum(int(z.get('free_count', 0)) for z in summaries if z.get('floor') == start_floor)
+        start_zone_obj = sum_map.get(szc) if szc else None
+        cur_zone_free = int(start_zone_obj['free_count']) if start_zone_obj else None
+        start_fl_cn = self._floor_plain(start_floor)
+
+        # 3) 目标区域：显式目标优先；若指定目标已满则明确告知并自动就近改推
+        zc = slots.get('zone_code') or ''
+        target = sum_map.get(zc) if zc else None
+        is_user_target = bool(zc and target is not None and int(target.get('free_count', 0)) > 0)
+        prefix_note = ''
+        v_prefix = ''
+        if zc and target is None:
+            return AssistantReply(text=f'没有找到目标区域「{zc}」，请确认楼层和区域代号是否正确（例如 B1-A、B2-D）。')
+        if target is not None and int(target.get('free_count', 0)) <= 0:
+            prefix_note = f'您想去的{target["zone_name"]}（{target["code"]}）已经停满了（剩余 0 个空位）。'
+            v_prefix = f'您想去的{target["zone_name"]}已经满了。'
+            target = None
+
+        if target is None:
+            target = self._nearest_free_zone(graph, summaries, start_floor, start_node=start_node)
+        if target is None:
+            text = (prefix_note + ' ' if prefix_note else '') + (
+                f'很抱歉，目前全场 {ov["total_capacity"]} 个车位都已停满（或仅余预留/维护车位），暂时没有可推荐的空闲车位，请稍候再试或联系现场管理人员疏导。'
+            )
+            return AssistantReply(text=text, voice_text=v_prefix + text)
+
+        t_floor = str(target['floor']).upper()
+        t_code = target['code']
+        t_free = int(target['free_count'])
+        t_name = target['zone_name']
+        t_letter = t_code.split('-')[-1]
+        space_no, end_xy = self._pick_space_and_xy(graph, t_code)
+        space_disp = space_no if space_no else f'{t_name}内的空闲车位'
+        v_num = self._space_voice_num(space_no) if space_no else '空闲'
+
+        start_label = start_zone_obj['zone_name'] if start_zone_obj else ''
+        r = graph.build_route(
+            start_floor=start_floor,
+            zone_code=t_code,
+            zone_name=t_name,
+            free_count=t_free,
+            level=target['level'],
+            start_zone_code=szc if szc in sum_map else '',
+            start_label=start_label,
+        )
+        if not r.ok:
+            return AssistantReply(text=r.text)
+
+        pts_end = list(r.points_by_floor.get(t_floor, []))
+        if end_xy is not None:
+            pts_end.append(end_xy)
+        cross_floor = (r.start_floor != r.end_floor)
+        action = {'type': 'focus_space', 'space_no': space_no, 'floor': t_floor, 'zone_code': t_code} if space_no else {
+            'type': 'goto_zone', 'floor': t_floor, 'zone_code': t_code,
+        }
+
+        # ================= 同层路线 =================
+        if not cross_floor:
+            same_zone = bool(szc and szc == t_code)
+            dir_segs = [s for s in r.segments if s.get('type') == 'dir']
+            route_txt = self._render_dir_steps(dir_segs)
+
+            if same_zone:
+                status_txt = f'您所在的{t_name}当前剩余{cur_zone_free}个空位，整个{start_fl_cn}还剩{floor_free}个空位。'
+                body = (
+                    f'最近的剩余车位就在您本区内，推荐您停{space_disp}号车位。'
+                    f'不用跑出这个区域，沿本区内部通道找悬挂编号牌为{space_disp}的车位就能停（下方地图已为您高亮本区并标出推荐车位编号）。'
+                )
+                voice = f'{start_fl_cn}本区还剩{cur_zone_free}个空位，最近的空位就在您所在的{t_name}里，推荐您停{v_num}车位，沿本区通道找对应编号牌就能停。'
+                full_text = prefix_note + status_txt + body
+                return AssistantReply(
+                    text=full_text, voice_text=v_prefix + voice,
+                    map_floor=t_floor, map_highlight_zone=t_code, map_route_points=pts_end,
+                    route=r, action=action, start_zone_code=szc, target_space_no=space_no,
+                )
+
+            why = '本区虽已停满，但同一层不用下楼就有空位。' if (start_zone_obj and cur_zone_free == 0) else ''
+            status_txt = (
+                f'您所在的{start_label}剩余{cur_zone_free}个空位，整个{start_fl_cn}还剩{floor_free}个空位。'
+                if start_zone_obj else f'当前{start_fl_cn}还剩{floor_free}个空闲车位（全场共剩{total_free}个）。'
+            )
+            if is_user_target:
+                rec_line = f'按您指定的目的地，为您规划前往{t_name}（该区域剩{t_free}个空位）的路线，推荐车位编号是{space_disp}（全程约{r.total_meters}米）。'
+            else:
+                rec_line = f'为您推荐距离最近的{t_name}（剩{t_free}个空位），车位编号是{space_disp}（全程约{r.total_meters}米）。'
+            body = f'{why}{rec_line}'
+            if route_txt:
+                body += f'怎么走：从当前位置出发，{route_txt}，就能进入{t_name}；在区内找到{space_disp}号车位停放即可。'
+            else:
+                body += f'目标车位就在{t_name}内，找到{space_disp}号车位停放即可。'
+            body += '下方地图蓝线已标出具体走法和车位位置。'
+
+            v_zone_free_part = f'本区还剩{cur_zone_free}个空位，' if start_zone_obj and cur_zone_free > 0 else (f'本区停满了，不过{start_fl_cn}还有空位。' if start_zone_obj else '')
+            voice = (
+                f'{v_zone_free_part}离您最近的空位在{t_name}，推荐{v_num}车位，全程约{r.total_meters}米。'
+                + (f'从当前位置{route_txt}，进入{t_name}后找到编号为{v_num}的车位就能停。' if route_txt else f'直接进入{t_name}找编号为{v_num}的车位就能停。')
+            )
+            return AssistantReply(
+                text=prefix_note + status_txt + body, voice_text=v_prefix + voice,
+                map_floor=t_floor, map_highlight_zone=t_code, map_route_points=pts_end,
+                route=r, action=action, start_zone_code=szc, target_space_no=space_no,
+            )
+
+        # ================= 跨层路线 =================
+        from assistant.parking_map import _floor_depth
+        start_dir_segs, mid_ramps, end_dir_segs = [], [], []
+        phase = 'start'
+        for seg in r.segments:
+            if seg.get('type') == 'ramp':
+                phase = 'after_ramp'
+                mid_ramps.append(seg)
+            elif seg.get('type') == 'dir':
+                if phase == 'start' and seg.get('floor') == r.start_floor:
+                    start_dir_segs.append(seg)
+                else:
+                    end_dir_segs.append(seg)
+
+        start_dir_txt = self._render_dir_steps(start_dir_segs)
+        end_dir_txt = self._render_dir_steps(end_dir_segs)
+        ramp_m = sum(int(s.get('dist', 55)) for s in mid_ramps) or 55
+        act_word = '下行' if _floor_depth(t_floor) > _floor_depth(start_floor) else '上行'
+        t_fl_cn = self._floor_plain(t_floor)
+        last_ramp_floor = mid_ramps[-1]['to_floor'] if mid_ramps else t_floor
+
+        sim_prefix = f'【假设演示：按您的假设暂将{start_fl_cn}模拟为满位，数据库未做任何改动】' + '\n' if sim_floor and floor_free == 0 else ''
+        v_sim_prefix = f'按假设情景，模拟{start_fl_cn}停满车位。' if sim_floor and floor_free == 0 else ''
+
+        # 先交代当前区域/本层剩余车位情况
+        if floor_free == 0 and cur_zone_free is not None:
+            status_txt = f'您所在的{start_label}剩余{cur_zone_free}个车位，整个{start_fl_cn}也已经没有剩余车位了（本层剩余0个，全场目前共剩{total_free}个空位）。'
+            v_status = f'{start_fl_cn}已经没有剩余车位了。'
+        elif floor_free == 0:
+            status_txt = f'您当前所在的{start_fl_cn}已经没有剩余车位了（本层剩余0个，全场目前共剩{total_free}个空位）。'
+            v_status = f'{start_fl_cn}已经没有剩余车位了。'
+        elif cur_zone_free is not None and cur_zone_free == 0:
+            status_txt = f'您所在的{start_label}已停满（剩余0个），{start_fl_cn}其他区虽还有{floor_free}个空位，但按路线指引您需前往{t_fl_cn}：'
+            v_status = f'当前区域已停满。'
+        else:
+            where_txt = f'您所在的{start_label}还剩{cur_zone_free}个空位' if start_label else f'您当前在{start_fl_cn}主通道附近'
+            status_txt = f'{where_txt}（本层共剩{floor_free}个空位），下面为您指到{t_fl_cn}的目标车位。'
+            v_status = ''
+
+        if is_user_target:
+            rec_txt = f'按您指定的目的地，为您规划到{t_name}（{t_code}）的路线，建议停{space_disp}号车位（该区域目前剩{t_free}个空位，全程约{r.total_meters}米）。'
+        else:
+            rec_txt = f'为您推荐距离最近的空位：{t_name}（{t_code}）的{space_disp}号车位（该区域目前剩{t_free}个空位，全程约{r.total_meters}米）。'
+        v_rec = f'最近的空位在{t_name}，推荐{v_num}车位。'
+
+        step1 = f'第1步（在{start_fl_cn}怎么去坡道）：从{start_label or (start_fl_cn + "主入口")}出发，'
+        if start_dir_txt:
+            step1 += f'{start_dir_txt}，就能看到东侧标有「坡道」标识的通道口。'
+        else:
+            step1 += '您已在坡道附近，直接前往东侧标有「坡道」标识的通道口即可。'
+
+        step2 = f'第2步（怎么换层）：沿{act_word}坡道行驶约{ramp_m}米（留意现场「{t_fl_cn}/{last_ramp_floor}」指示牌），{act_word}至{t_fl_cn}。'
+
+        step3 = f'第3步（到了{t_fl_cn}之后怎么走）：'
+        if end_dir_txt:
+            step3 += f'从坡道出口出来，{end_dir_txt}，即可进入{t_name}；'
+        else:
+            step3 += f'从坡道出口出来就是{t_name}入口；'
+        step3 += f'沿区内通道找到编号牌为{space_disp}的车位停进去就可以了（下方地图已标出该车位位置）。'
+
+        tip_txt = f'地图操作：下方默认显示「① {start_floor}层：当前位置→坡道」；想看后半段点「② {t_floor}层：出坡道→车位」，也可以点下方按钮直接在车位图里定位{space_disp}。'
+
+        # 语音稿干练版：四句话把当前情况、目标车位、三层走法完整说完
+        v_step1 = f'怎么走呢？第一步，从您现在的位置{start_dir_txt}，前往东侧坡道口。' if start_dir_txt else f'怎么走呢？第一步，从您现在的位置直接前往东侧坡道口。'
+        v_step2 = f'第二步，沿坡道{act_word}约{ramp_m}米，到{t_fl_cn}。'
+        v_step3 = (
+            f'第三步，出坡道后{end_dir_txt}，进入{t_letter}区，找到编号为{v_num}的车位停好就行。'
+            if end_dir_txt else
+            f'第三步，出坡道后直接进{t_letter}区，找到编号为{v_num}的车位停好就行。'
+        )
+        full_text = sim_prefix + prefix_note + status_txt + '\n' + rec_txt + '\n' + step1 + '\n' + step2 + '\n' + step3 + '\n' + tip_txt
+        voice = v_sim_prefix + v_prefix + v_status + v_rec + v_step1 + v_step2 + v_step3
+
+        alt_floor = r.start_floor
+        alt_pts = r.points_by_floor.get(r.start_floor, [])
+        return AssistantReply(
+            text=full_text, voice_text=voice,
+            map_floor=t_floor, map_highlight_zone=t_code, map_route_points=pts_end,
+            alt_map_floor=alt_floor, alt_route_points=alt_pts,
+            route=r, action=action,
+            start_zone_code=szc, target_space_no=space_no,
+            start_map_title=f'第①步 · {start_floor}层：从您当前位置（{start_label or start_floor}）开往东侧坡道',
+            sim_full_floor=sim_floor if sim_floor and floor_free == 0 else '',
         )
 
     def _answer_find_car(self, plate, sum_map):
